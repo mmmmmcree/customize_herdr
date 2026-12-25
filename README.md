@@ -1,6 +1,6 @@
 # Customize Herdr
 
-为 Herdr 提供 Dark 2026 + One Dark Pro 深色主题、可左右停靠的侧栏和多仓库 Git 面板。切换 Space 时，面板跟随当前终端所在目录。日常的查看、暂存、提交和同步在侧栏完成，查看代码差异和处理冲突时打开 VS Code。
+为 Herdr 提供同一套紫、蓝、青渐变的深浅双主题、可左右停靠的侧栏和多仓库 Git 面板。深色版沿用 Dark 2026 + One Dark Pro 配色，浅色版采用冷白底和深色文本。切换 Space 时，面板跟随当前终端所在目录。日常的查看、暂存、提交和同步在侧栏完成，查看代码差异和处理冲突时打开 VS Code。
 
 <img src="docs/source-control.png" alt="Herdr 中的双仓库、暂存区和合并图表" width="310">
 
@@ -16,7 +16,18 @@ python scripts/install.py
 
 默认左侧，侧栏底部的图层按钮打开背景设置，旁边的停靠按钮切换左右。首次安装就想停靠在右侧可运行 `python scripts/install.py --side right`。已安装后可从「源代码管理 → …」切换侧栏位置，或者打开 Herdr 命令面板搜索 `dock`。非 Git 目录也可以通过命令面板切换。左右布局各自保留 Herdr 的尺寸状态。
 
-安装器读取本机 Herdr 自带的布局和模组，生成独立的 `vc-left` / `vc-right` 布局、`vc-dark` 主题和 `vc-*` 模组。默认目录为 `~/.config/herdr-app`，支持 `HERDR_APP_HOME` 和 `--home PATH`。离线部署可加 `--no-switch`，之后从 Herdr 布局选择器启用。已在 Windows 的 Herdr 0.1.21 上进行开发，升级 Herdr 后可重新安装以适配新版内置模组。
+安装器读取本机 Herdr 自带的布局和模组，生成独立的 `vc-left` / `vc-right` 布局、`vc-dark` 与 `vc-light` 主题和 `vc-*` 模组。默认目录为 `~/.config/herdr-app`，支持 `HERDR_APP_HOME` 和 `--home PATH`。离线部署可加 `--no-switch`，之后从 Herdr 布局选择器启用。已在 Windows 的 Herdr 0.1.21 上进行开发，升级 Herdr 后可重新安装以适配新版内置模组。
+
+## 明暗切换与终端输入框
+
+点击窗口右上角的太阳或月亮，或者在命令面板搜索 `toggle theme`。左右布局共用明暗选择，切换时保留当前壁纸。首次安装默认深色。侧栏从上到下依次为 Spaces、Agents、源代码管理，底部保留设置工具栏。
+
+在 Windows 上，Codex CLI 0.177.4 启动时会读取终端颜色。普通会话的输入行和历史消息可能继续沿用之前的底色。根据需要选择一种打开方式。
+
+- **保留完整配色**。先切好主题再启动 Codex。已有对话可在项目目录中运行 `codex resume` 选择恢复。
+- **让输入框实时跟随明暗**。点 Codex 面板标题行右侧的「恢复 · 跟随明暗」，在新标签页中选择原会话。也可以在 Herdr 命令面板搜索「新建 Codex 会话」或「恢复 Codex 会话」。等待原会话完成任务后再恢复，未发送的草稿需单独保留。
+
+「跟随明暗」仅用于本机 Windows，需要 PowerShell 及 PATH 中的 Codex CLI。它在子进程中设置 `FORCE_COLOR=1`，输入行使用终端背景，Codex 和继承该变量的工具可能只显示 16 色。不会修改系统环境变量、默认启动命令或关闭原标签页。
 
 ## 多仓库工作区
 
@@ -54,7 +65,7 @@ python scripts/install.py
 
 ## 背景图片
 
-在 Herdr 命令面板搜索 `wallpaper`，选择「选择背景图库」或「背景图片设置」。可在图库中随机切换图片、调整图片不透明度、模糊或关闭背景。每次启动时随机选择一张可用图片，尽量避免与上一次重复。支持 JPG、PNG、BMP、WebP。背景显示在终端区域，侧栏保持深色以便阅读。
+在 Herdr 命令面板搜索 `wallpaper`，选择「选择背景图库」或「背景图片设置」。可在图库中随机切换图片、调整图片不透明度、模糊或关闭背景。每次启动时随机选择一张可用图片，尽量避免与上一次重复。支持 JPG、PNG、BMP、WebP。背景显示在终端区域，侧栏保持纯色以便阅读。使用 Pillow 时，同一张图会生成深浅两个本地缓存，切换主题无需重新抽图。
 
 初次启用时尝试读取本机 VS Code 的 `backgroundCover.randomImageFolder`、`backgroundCover.opacity` 和 `backgroundCover.blur`。没有现成配置时可直接选择文件夹。图片和选择记录仅保留在本机。安装 Pillow 可启用模糊和预合成，未安装时使用 Herdr 原生透明度。
 

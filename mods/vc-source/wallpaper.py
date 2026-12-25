@@ -1,6 +1,7 @@
-"""Local wallpaper settings and a two-frame cache for Herdr's native renderer."""
+"""Keep this and the previous wallpaper in both light and dark variants."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import math
 import os
@@ -19,7 +20,7 @@ except ImportError:
 
 FORMATS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 CACHE = re.compile(r"backgrounds/vc-bg-[0-9a-f]{32}\.(jpg|jpeg|png|bmp|webp)")
-DEFAULTS = dict(gallery="", opacity=0.2, blur=0, enabled=False, image=None, terminalOpacity=1)
+DEFAULTS = dict(gallery="", opacity=0.2, blur=0, enabled=False, image=None, lightImage=None, terminalOpacity=1)
 
 
 def number(value, maximum):
@@ -80,8 +81,11 @@ def load(home, file):
     state["opacity"] = number(state["opacity"], 0.8)
     state["blur"] = number(state["blur"], 100)
     state["terminalOpacity"] = number(state["terminalOpacity"], 1)
-    if not cache_file(home, state["image"]) or not state["enabled"]:
-        state.update(image=None, terminalOpacity=1)
+    for key in ("image", "lightImage"):
+        if not state["enabled"] or not cache_file(home, state[key]):
+            state[key] = None
+    if not state["image"] and not state["lightImage"]:
+        state["terminalOpacity"] = 1
     return state
 
 
@@ -96,7 +100,20 @@ def save(file, state):
         tmp.unlink(missing_ok=True)
 
 
-def render(source, output, opacity, blur):
+def discard(home, names):
+    """Remove only named cache entries. Locked files can be retried next time."""
+    locked = []
+    for name in set(n for n in names if isinstance(n, str)):
+        try:
+            path = cache_file(home, name)
+            if path:
+                path.unlink(missing_ok=True)
+        except OSError:
+            locked.append(name)
+    return locked
+
+
+def render(source, outputs, opacity, blur):
     if source.stat().st_size > 100 * 1024 * 1024:
         raise ValueError("图片文件过大")
     if Image is None:
@@ -107,7 +124,7 @@ def render(source, output, opacity, blur):
                     or (signature.startswith(b"RIFF") and signature[8:] == b"WEBP")):
                 raise ValueError("无法识别图片")
             f.seek(0)
-            shutil.copyfileobj(f, output)
+            shutil.copyfileobj(f, outputs[0])
         return round(1 - opacity, 4)
 
     with Image.open(source) as src:
@@ -115,13 +132,22 @@ def render(source, output, opacity, blur):
             raise ValueError("图片分辨率过大")
         src.thumbnail((3840, 3840))
         oriented = ImageOps.exif_transpose(src)
-        base = Image.new("RGB", oriented.size, "#121314")
-        pixels = oriented.convert("RGBA")
-        content = base.copy()
-        content.paste(pixels, mask=pixels.getchannel("A"))
+        # Blur once, in premultiplied alpha for images with transparent edges.
+        alpha = "A" in oriented.getbands() or "transparency" in oriented.info
+        pixels = oriented.convert("RGBA" if alpha else "RGB")
         if blur:
-            content = content.filter(ImageFilter.GaussianBlur(blur))
-        Image.blend(base, content, opacity).save(output, "JPEG", quality=91)
+            if alpha:
+                pixels = pixels.convert("RGBa")
+            pixels = pixels.filter(ImageFilter.GaussianBlur(blur))
+            if alpha:
+                pixels = pixels.convert("RGBA")
+        for stream, color in zip(outputs, ("#121314", "#F6F7FA")):
+            base = Image.new("RGB", pixels.size, color)
+            content = pixels
+            if alpha:
+                content = base.copy()
+                content.paste(pixels, mask=pixels.getchannel("A"))
+            Image.blend(base, content, opacity).save(stream, "JPEG", quality=91)
     return 0
 
 
@@ -138,17 +164,20 @@ def choose(home, state, keep):
     cache = home / "backgrounds"
     for source in choices:
         suffix = ".jpg" if Image is not None else source.suffix.lower()
-        name = "backgrounds/vc-bg-" + uuid.uuid4().hex + suffix
         cache.mkdir(exist_ok=True)
-        path = home / name
-        output = path.open("xb")
+        names, streams = [], []
         try:
-            with output:
-                alpha = render(source, output, state["opacity"], state["blur"])
+            with ExitStack() as stack:
+                for _ in range(1 if Image is None else 2):
+                    name = "backgrounds/vc-bg-" + uuid.uuid4().hex + suffix
+                    streams.append(stack.enter_context((home / name).open("xb")))
+                    names.append(name)
+                opacity = render(source, streams, state["opacity"], state["blur"])
         except Exception:
-            path.unlink(missing_ok=True)
-            continue  # Skip a corrupt image rather than breaking the next startup.
-        state.update(gallery=str(folder), selected=source.name, image=name, terminalOpacity=alpha)
+            discard(home, names)
+            continue  # Skip corrupt images. Never publish a partially rendered pair.
+        state.update(gallery=str(folder), selected=source.name, image=names[0],
+                     lightImage=names[-1], terminalOpacity=opacity)
         return
     raise ValueError("目录中没有可用的 JPG、PNG、BMP 或 WebP 图片")
 
@@ -158,7 +187,7 @@ def update(home, file, old, args):
         return old
     state = old.copy()
     if args.off:
-        state.update(enabled=False, image=None, terminalOpacity=1)
+        state.update(enabled=False, image=None, lightImage=None, terminalOpacity=1)
     if args.gallery is not None:
         state.update(gallery=str(Path(args.gallery).expanduser().resolve()), enabled=True)
     if args.next:
@@ -168,24 +197,36 @@ def update(home, file, old, args):
     if args.blur is not None:
         state["blur"] = number(args.blur, 100)
     if state["enabled"]:
-        choose(home, state, keep=args.opacity is not None or args.blur is not None)
+        # Preserve the original selection when upgrading a single-image cache.
+        upgrade = old["enabled"] and bool(old["image"]) and not old["lightImage"]
+        keep = args.opacity is not None or args.blur is not None
+        choose(home, state, keep or (upgrade and not args.next and args.gallery is None))
     elif not args.off and state == old:
-        return old
+        if not any(old.get(k) for k in ("locked", "previous", "previousLight")):
+            return old
 
-    # Keep the previous frame until the window has switched to the next one.
-    state["previous"] = old["image"]
+    # Publish a complete pair before retiring anything the window might use.
+    stale = [old.get("previous"), old.get("previousLight")]
+    locked = state.pop("locked", [])
+    if isinstance(locked, list):
+        stale.extend(locked[:16])
+    state.update(previous=old["image"], previousLight=old["lightImage"])
+    if not state["enabled"]:
+        stale.extend([old["image"], old["lightImage"]])
+        state.update(previous=None, previousLight=None)
+    keep = [state[k] for k in ("image", "lightImage", "previous", "previousLight")]
     try:
         save(file, state)
     except OSError:
-        if state["image"]:
-            (home / state["image"]).unlink(missing_ok=True)
+        discard(home, [state["image"], state["lightImage"]])
         raise
-    stale = cache_file(home, old.get("previous"))
-    if stale and old["image"] != old.get("previous"):
+    retry = discard(home, (name for name in stale if name not in keep))
+    if retry:
+        state["locked"] = retry[:16]
         try:
-            stale.unlink(missing_ok=True)
+            save(file, state)
         except OSError:
-            pass  # A window may still be finishing a read on Windows.
+            pass  # The new wallpaper itself has already been saved.
     return state
 
 

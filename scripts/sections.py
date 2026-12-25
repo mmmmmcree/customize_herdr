@@ -1,4 +1,4 @@
-"""Add collapsible section headers to the generated sidebar only."""
+"""Add collapsible sections, titlebar controls, and the current local appearance."""
 import json
 import re
 
@@ -30,10 +30,11 @@ CAPTIONS = """
     const w = window();
     const button = (id, glyph, label, cmd) => h_flex().id(id).w(29).h(28)
       .items_center().justify_center().text_color(t.muted)
-      .hover(s => s.bg(id === "vc-close" ? "#B43650" : t.hover).text_color("#FFFFFF"))
+      .hover(s => s.bg(id === "vc-close" ? "#B43650" : t.hover).text_color(id === "vc-close" ? "#FFFFFF" : t.foreground))
       .on_mouse_down("left", (_, cx) => cx.stop_propagation())
       .on_click(() => run(cmd)).tooltip(label).child(vcSvg("mods/tabs/win-" + glyph + ".svg").size(16));
     return h_flex().flex_none().items_center().gap(3)
+      .child(modeButton(t))
       .child(button("vc-minimize", "min", "最小化", "window.minimize"))
       .child(button("vc-maximize", w.maximized ? "restore" : "max", "最大化 / 还原", "window.maximize"))
       .child(button("vc-close", "close", "关闭窗口", "window.close"));
@@ -41,14 +42,28 @@ CAPTIONS = """
 """
 
 
-def _cached_wallpaper(home):
+def _saved_theme(home):
+    # Only inherit a preference from a previously managed pair of layouts.
+    if (home / ".customize-herdr/manifest.json").is_file():
+        for side in ("left", "right"):
+            try:
+                path = home / f"layouts/vc-{side}.json"
+                tree = json.loads(path.read_bytes())
+                if isinstance(tree, dict) and tree.get("theme") in ("vc-dark", "vc-light"):
+                    return tree["theme"]
+            except (OSError, ValueError):
+                pass
+    return "vc-dark"
+
+
+def _cached_wallpaper(home, theme):
     # A running layout may survive an upgrade without reinitializing its mods.
     # Carry the current local frame through any structural layout rewrite.
     try:
         state = json.loads((home / ".customize-herdr/wallpaper.json").read_bytes())
         if not isinstance(state, dict) or not state.get("enabled"):
             return None
-        image = state.get("image")
+        image = state.get("lightImage" if theme == "vc-light" else "image")
         alpha = float(state["terminalOpacity"])
         if not 0 <= alpha <= 1 or not isinstance(image, str) or not re.fullmatch(
                 r"backgrounds/vc-bg-[a-f0-9]{32}\.(?:jpg|jpeg|png|bmp|webp)", image):
@@ -61,9 +76,11 @@ def _cached_wallpaper(home):
 
 
 def controls(dest, home):
-    wallpaper = _cached_wallpaper(home)
+    theme = _saved_theme(home)
+    wallpaper = _cached_wallpaper(home, theme)
     for filename in (dest / "layouts").glob("vc-*.json"):
         tree = json.loads(filename.read_text(encoding="utf-8"))
+        tree["theme"] = theme
         stack = [tree]
         while stack:
             node = stack.pop()
@@ -74,7 +91,7 @@ def controls(dest, home):
             if wallpaper and node.get("id") == "main":
                 name, alpha = wallpaper
                 node["background"] = {"image": name, "fit": "cover"}
-                node["content"]["pane"]["background"] = "#12131400"
+                node["content"]["pane"]["background"] = "#f6f7fa00" if theme == "vc-light" else "#12131400"
                 tree["terminal_opacity"] = alpha
             stack.extend(node.get("children", []))
         filename.write_text(json.dumps(tree, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -82,13 +99,28 @@ def controls(dest, home):
     for path in (dest / "mods").glob("vc-*/main.js"):
         source = path.read_text(encoding="utf-8")
         if path.parent.name == "vc-tabs":
-            # Window controls belong at the outside edge even when docked right.
+            # Tabs stay visible even with no Git repository or a hidden sidebar.
+            source = """import { listen } from "./tab-actions.js";
+import { modeButton } from "./vc-theme.js";
+""" + source
+            source = source.replace("    this.scroll = ScrollHandle.new();",
+                                    "    if (!checking()) cx.spawn(listen);\n    this.scroll = ScrollHandle.new();", 1)
+            # Exactly one button, including when the right sidebar folds up.
             source = source.replace(
                 'const captions = w?.buttons ?',
-                'const showCaptions = w?.buttons && !(rightSide && !sidebar?.hidden && '
-                '(sidebar?.size?.px ?? 344) >= 225 && windows);\n    const captions = showCaptions ?')
+                'const sideControls = rightSide && !sidebar?.hidden && '
+                '(sidebar?.size?.px ?? 344) >= 225 && windows && w?.buttons;\n'
+                '    const showCaptions = w?.buttons && !sideControls;\n'
+                '    const modeWidth = sideControls ? 0 : 26;\n'
+                '    const captions = showCaptions ?')
+            source = source.replace(" - captions - restore", " - captions - modeWidth - restore")
+            source = source.replace("w?.buttons && compact ?", "showCaptions && compact ?")
+            source = source.replace(" - captionWidth - 28", " - captionWidth - modeWidth - 28")
             source = source.replace('.when(w?.buttons, el => el.child(h_flex().ml(',
-                                    '.when(showCaptions, el => el.child(h_flex().ml(')
+                                    '.when(!sideControls, el => el.child(modeButton(t)))\n'
+                                    '        .when(showCaptions, el => el.child(h_flex().ml(')
+            if 'cx.spawn(listen)' not in source or 'el.child(modeButton(t))' not in source:
+                raise ValueError("Unsupported Herdr tab strip. Cannot place the theme switch.")
             path.write_text(source, encoding="utf-8")
             continue
         start = source.find("  heading(t, title) {")
@@ -100,7 +132,9 @@ def controls(dest, home):
         source = 'import { shared as vcShared, setShared as vcSetShared } from "herdr";\n' + (
             source[:start] + HEADER.strip("\n") + source[stop + len("\n  }"):])
         source = source.replace(".mx(4).mt(2).child(sort)", ".mx(4).child(sort)")
-        source = 'import { svg as vcSvg } from "gpui-kit";\n' + source
+        source = 'import { svg as vcSvg } from "gpui-kit";\nimport { modeButton } from "./vc-theme.js";\n' + source
+        source = source.replace('Boolean(hint) && width >= 210', 'Boolean(hint) && width >= 210 && '
+                                '(!sidebarOnRight(layout()) || width >= 358)')
         source = source.replace("  top(t, narrow, mac, width) {", CAPTIONS + "\n  top(t, narrow, mac, width) {")
         source = source.replace('.child(this.search(t, mac, width)).child(toggle);',
                                 '.child(this.search(t, mac, width)).child(toggle)'

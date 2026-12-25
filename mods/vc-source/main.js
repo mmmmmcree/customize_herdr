@@ -5,7 +5,7 @@ import { findNode, locationKey } from "./model.js";
 import { git, wallpaper } from "./service.js";
 import { graphView } from "./graph.js";
 import { fileGroups } from "./files.js";
-import { actionButton, button, chevron, header, hit, icon, row, symbol, txt } from "./ui.js";
+import { isLight, actionButton, button, chevron, header, hit, icon, row, symbol, txt } from "./ui.js";
 
 const here = () => locationKey(spaces().find(s => s.active), focused());
 const key = "vc-source.";
@@ -249,7 +249,7 @@ export default class SourceControl extends View {
           Math.min(max, current + step * sign)) * 100) / 100));
         panel.child(row(28).px(8).child(txt(label))
           .child(button(id + "-minus", "minus", "减小", change(-1)))
-          .child(div().w(48).text_center().text_color("#86DFFF")
+          .child(div().w(48).text_center().text_color(isLight(t) ? t.accent : "#86DFFF")
             .child((unit === "%" ? Math.round(current * 100) : current) + unit))
           .child(button(id + "-plus", "plus", "增大", change(1))));
       };
@@ -411,12 +411,12 @@ export default class SourceControl extends View {
         .child(div().text_color(t.foreground).child(what))
         .child(div().truncate().tooltip(args[0] || repo.root).child(repo.name + " · " + (args[0] || this.data.branch)))
         .child(row(24)
-          .child(hit(div().px(8).text_color(name === "discard" ? "#FF7B86" : t.accent), "vc-yes",
+          .child(hit(div().px(8).text_color(name === "discard" ? t.blocked : t.accent), "vc-yes",
             cx => this.action(name, args, cx, true)).child("确定"))
           .child(hit(div().px(8), "vc-no", close).child("取消"))));
     }
     const error = this.error || this.readError || this.warning;
-    if (error) ui.child(row(26).px(7).text_color("#F6AC82")
+    if (error) ui.child(row(26).px(7).text_color(isLight(t) ? "#854000" : "#F6AC82")
       .child(txt(error.split("\n")[0]).tooltip(error)).child(button("vc-dismiss", "x", "关闭", cx => {
         this.readError = this.warning = this.error = null; this.sizePanel(); cx.notify();
       })));

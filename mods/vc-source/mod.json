@@ -3,7 +3,7 @@
   "palette": [
     {
       "title": "侧栏移至左侧",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "dock sidebar left",
       "command": "layout.switch",
       "args": {
@@ -12,7 +12,7 @@
     },
     {
       "title": "侧栏移至右侧",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "dock sidebar right",
       "command": "layout.switch",
       "args": {
@@ -21,37 +21,37 @@
     },
     {
       "title": "选择背景图库…",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "wallpaper gallery background",
       "command": "vc-source.gallery"
     },
     {
       "title": "随机切换背景图片",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "wallpaper next",
       "command": "vc-source.next"
     },
     {
       "title": "背景图片设置",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "wallpaper opacity blur",
       "command": "vc-source.wallpaper"
     },
     {
       "title": "关闭背景图片",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "wallpaper off",
       "command": "vc-source.off"
     },
     {
       "title": "刷新源代码管理",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "source control refresh",
       "command": "vc-source.refresh"
     },
     {
       "title": "显示或折叠提交图表",
-      "group": "Dark 2026",
+      "group": "VC 2026",
       "words": "graph history",
       "command": "vc-source.graph"
     }

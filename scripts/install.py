@@ -16,7 +16,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 LAYOUTS = ("vc-left", "vc-right")
-ASSETS = {"layouts/vc-left.json", "layouts/vc-right.json", "themes/vc-dark.json"}
+ASSETS = {"layouts/vc-left.json", "layouts/vc-right.json", "themes/vc-dark.json", "themes/vc-light.json"}
 STATE = ".customize-herdr"
 MANIFEST = STATE + "/manifest.json"
 
@@ -104,6 +104,9 @@ def _installed_digest(key, data):
     except ValueError:
         return _digest(data)  # Archive a malformed local edit, too.
     if isinstance(layout, dict):
+        # Canonicalize to the original dark value for old manifests too.
+        if layout.get("theme") == "vc-light":
+            layout["theme"] = "vc-dark"
         layout.pop("terminal_opacity", None)
         nodes = [layout]
         while nodes:

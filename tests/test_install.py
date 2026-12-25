@@ -118,7 +118,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(snapshot(self.home), before)
 
     def test_wallpaper_fields_do_not_count_as_layout_edits(self):
-        layout = {"root": {"children": [
+        layout = {"theme": "vc-dark", "root": {"children": [
             {"id": "main", "background": "border", "content": {"pane": {"background": "body"}}}
         ]}}
 
@@ -129,6 +129,7 @@ class InstallerTests(unittest.TestCase):
         with patch.object(install, "_build", build):
             install.deploy(self.home)
             edited = json.loads(self.layout.read_bytes())
+            edited["theme"] = "vc-light"
             edited["terminal_opacity"] = 0
             main = edited["root"]["children"][0]
             main["background"] = {"image": "backgrounds/abc.jpg"}

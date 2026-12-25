@@ -58,7 +58,9 @@ class Wallpaper(unittest.TestCase):
         self.cli("--next")
         self.assertEqual(self.selected(), selected)
         self.assertFalse((self.home / first["image"]).exists())
-        self.assertEqual(len(list((self.home / "backgrounds").iterdir())), 2)
+        self.assertFalse((self.home / first["lightImage"]).exists())
+        pair_size = len({first["image"], first["lightImage"]})
+        self.assertEqual(len(list((self.home / "backgrounds").iterdir())), 2 * pair_size)
 
     def test_persistence_and_invalid_options(self):
         self.assertIsNone(self.cli()["image"])
@@ -85,6 +87,8 @@ class Wallpaper(unittest.TestCase):
         active = self.cli("--blur", "5", minimal=True)
         self.assertIn("warning", active)
         self.assertEqual(active["terminalOpacity"], 0.8)
+        self.assertEqual(active["lightImage"], active["image"])
+        self.assertEqual(len(list((self.home / "backgrounds").iterdir())), 2)
         self.assertEqual((self.home / active["image"]).read_bytes(), PIXEL)
 
     @unittest.skipIf(Image is None, "Pillow is optional")
@@ -92,9 +96,60 @@ class Wallpaper(unittest.TestCase):
         self.cli("--gallery", self.pictures)
         active = self.cli("--opacity", "0")
         self.assertEqual(active["terminalOpacity"], 0)
-        with Image.open(self.home / active["image"]) as frame:
-            self.assertEqual(frame.format, "JPEG")
-            self.assertTrue(all(abs(a - b) <= 2 for a, b in zip(frame.getpixel((0, 0)), (18, 19, 20))))
+        self.assertNotEqual(active["image"], active["lightImage"])
+        for key, expected in (("image", (18, 19, 20)), ("lightImage", (246, 247, 250))):
+            with Image.open(self.home / active[key]) as frame:
+                self.assertEqual(frame.format, "JPEG")
+                self.assertTrue(all(abs(a - b) <= 2 for a, b in zip(frame.getpixel((0, 0)), expected)))
+
+    def test_upgrade_preserves_selection_then_rotates(self):
+        # A previous release stored just one render in the cache.
+        old = "backgrounds/vc-bg-" + "0" * 32 + ".png"
+        (self.home / "backgrounds").mkdir()
+        (self.home / old).write_bytes(PIXEL)
+        self.state.parent.mkdir()
+        state = dict(image=old, gallery=str(self.pictures), selected="second.PNG",
+                     opacity=0.17, blur=3, terminalOpacity=0, enabled=True)
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        snapshot = self.state.read_bytes()
+        self.assertIsNone(self.cli("--current")["lightImage"])
+        self.assertEqual(self.state.read_bytes(), snapshot)
+
+        active = self.cli()
+        self.assertEqual(self.selected(), state["selected"])
+        self.assertEqual(active["opacity"], 0.17)
+        self.assertEqual(active["blur"], 3)
+        for k in ("image", "lightImage"):
+            self.assertTrue((self.home / active[k]).is_file())
+        self.assertTrue((self.home / old).exists())
+        self.cli()
+        self.assertNotEqual(self.selected(), state["selected"])
+        self.assertFalse((self.home / old).exists())
+
+    def test_shutdown_retires_both_frames_and_only_managed_files(self):
+        self.cli("--gallery", self.pictures)
+        self.cli("--next")
+        cache = self.home / "backgrounds"
+        sentinel = cache / "original.jpg"
+        sentinel.write_bytes(PIXEL)
+        unrelated = cache / ("vc-bg-" + "f" * 32 + ".jpg")
+        unrelated.write_bytes(PIXEL)
+        off = self.cli("--off")
+        self.assertIsNone(off["image"])
+        self.assertIsNone(off["lightImage"])
+        self.assertEqual(off["terminalOpacity"], 1)
+        self.assertEqual(set(cache.iterdir()), {sentinel, unrelated})
+        self.assertEqual(off, self.cli())
+
+    def test_old_light_frame_cannot_remove_a_current_frame(self):
+        first = self.cli("--gallery", self.pictures)
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        state["previousLight"] = first["image"]
+        state["locked"] = [first["lightImage"], None, "../first.png"]
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        self.cli("--next")
+        for key in ("image", "lightImage"):
+            self.assertTrue((self.home / first[key]).is_file())
 
     def test_corrupt_images_and_untrusted_cache_names(self):
         bad = self.root / "broken"
@@ -103,10 +158,12 @@ class Wallpaper(unittest.TestCase):
         self.assertIn("warning", self.cli("--gallery", bad))
         self.cli("--gallery", self.pictures)
         state = json.loads(self.state.read_text(encoding="utf-8"))
-        for name in ("image", "previous"):
+        for name in ("image", "previous", "lightImage", "previousLight"):
             state[name] = "../" + self.pictures.name + "/first.png"
         self.state.write_text(json.dumps(state), encoding="utf-8")
-        self.assertIsNone(self.cli("--current")["image"])
+        current = self.cli("--current")
+        self.assertIsNone(current["image"])
+        self.assertIsNone(current["lightImage"])
         self.assertIsNotNone(self.cli("--next")["image"])
         self.assertEqual((self.pictures / "first.png").read_bytes(), PIXEL)
 

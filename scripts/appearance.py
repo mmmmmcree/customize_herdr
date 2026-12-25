@@ -1,4 +1,4 @@
-"""Derive Dark 2026 + One Dark Pro Synthwave layouts, theme, and chrome mods."""
+"""Derive the VC 2026 layouts, light and dark themes, and chrome mods."""
 
 from __future__ import annotations
 
@@ -15,17 +15,29 @@ ROOT = Path(__file__).resolve().parents[1]
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 SKIP_NAMES = {"gpui-kit.d.ts", "jsconfig.json", "__pycache__"}
 
-VC_THEME_JS = """import { div, PathBuilder, Background } from "gpui-kit";
+VC_THEME_JS = """import { div, svg, PathBuilder, Background } from "gpui-kit";
 import { h_flex } from "gpui-base";
+import { run, theme } from "herdr";
+import { isLight } from "./look.js";
+
+export function modeButton(t) {
+  const day = isLight(t);
+  const label = day ? "切换到深色主题" : "切换到浅色主题";
+  return h_flex().id("vc-toggle-theme").size(26).flex_none().rounded(4)
+    .accessibility_label(label).tooltip(label).cursor_pointer().items_center().justify_center()
+    .text_color(day ? "#6841bf" : "#e5ba7d").hover(s => s.bg(t.hover).text_color(t.accent))
+    .on_mouse_down("left", (_, cx) => cx.stop_propagation())
+    .on_click(() => run("vc-tabs.toggle-theme"))
+    .child(svg(day ? "mods/vc-source/moon.svg" : "mods/vc-source/sun.svg").size(16));
+}
 
 export const NEON = {
-  start: "#9566ff",
-  middle: "#478fff",
-  end: "#03edf9",
-  pink: "#fc28a8",
-  mint: "#72e3b2",
-  coral: "#ff7b86",
-  badgeInk: "#10141b",
+  get start() { return isLight(theme()) ? "#6841bf" : "#9566ff"; },
+  get middle() { return theme().accent; },
+  get end() { return theme().working; },
+  get pink() { return isLight(theme()) ? "#ca2979" : "#fc28a8"; },
+  get coral() { return theme().blocked; },
+  get badgeInk() { return isLight(theme()) ? "#ffffff" : "#10141b"; },
 };
 
 export function grad(a, b, angle = 90) {
@@ -92,13 +104,15 @@ function paintShape(path, a, b, angle = 90) {
 }
 
 export function pillBand() {
+  const day = isLight(theme());
+  const violet = day ? "#5146b5" : "#6e7bff", blue = day ? "#175fa0" : "#24c0fc";
   const left = div().relative().w(8).h_full().flex_none()
-    .child(paintShape(pillCap("left"), NEON.start, "#6e7bff", 90));
+    .child(paintShape(pillCap("left"), NEON.start, violet, 90));
   const mid = h_flex().relative().flex_1().h_full()
-    .child(div().relative().flex_1().h_full().child(grad("#6e7bff", NEON.middle, 90)))
-    .child(div().relative().flex_1().h_full().child(grad(NEON.middle, "#24c0fc", 90)));
+    .child(div().relative().flex_1().h_full().child(grad(violet, NEON.middle, 90)))
+    .child(div().relative().flex_1().h_full().child(grad(NEON.middle, blue, 90)));
   const right = div().relative().w(8).h_full().flex_none()
-    .child(paintShape(pillCap("right"), "#24c0fc", NEON.end, 90));
+    .child(paintShape(pillCap("right"), blue, NEON.end, 90));
   return h_flex().absolute().top(0).left(0).size_full()
     .child(left).child(mid).child(right);
 }
@@ -226,12 +240,11 @@ def _validate_theme(data: object) -> None:
 
 
 def _build_theme(dest: Path) -> None:
-    src = ROOT / "themes" / "vc-dark.json"
-    if not src.is_file():
-        raise FileNotFoundError(f"Missing theme source: {src}")
-    data = json.loads(_read_text(src))
-    _validate_theme(data)
-    _write_text(dest / "themes" / "vc-dark.json", json.dumps(data, indent=2) + "\n")
+    for name in ("vc-dark", "vc-light"):
+        src = ROOT / "themes" / f"{name}.json"
+        data = json.loads(_read_text(src))
+        _validate_theme(data)
+        _write_text(dest / "themes" / src.name, json.dumps(data, indent=2) + "\n")
 
 
 def _copy_mod_base(src_dir: Path, dst_dir: Path, skip_extra: set[str] | None = None) -> None:
@@ -286,11 +299,22 @@ def _build_vc_tabs(home: Path, dest: Path) -> None:
 
     _copy_mod_base(src_dir, dst_dir, skip_extra={"foot-left.svg", "foot-right.svg", "preview.svg"})
     _write_text(dst_dir / "vc-theme.js", VC_THEME_JS)
+    shutil.copyfile(ROOT / "mods/vc-source/look.js", dst_dir / "look.js")
+    shutil.copyfile(ROOT / "scripts/tab-actions.js", dst_dir / "tab-actions.js")
     _write_text(dst_dir / "preview-left.svg", _preview_svg(right=False))
     _write_text(dst_dir / "preview-right.svg", _preview_svg(right=True))
     _write_text(
         dst_dir / "mod.json",
-        json.dumps({"place": "none", "title": "Dark 2026 Tabs"}, indent=2) + "\n",
+        json.dumps({"place": "none", "title": "VC 2026 Tabs", "palette": [{
+            "group": "VC 2026", "title": "切换浅色 / 深色主题",
+            "words": "toggle theme light dark", "command": "vc-tabs.toggle-theme",
+        }, {
+            "group": "VC 2026", "title": "恢复 Codex 会话（跟随明暗，16 色）",
+            "words": "resume codex adaptive theme", "command": "vc-tabs.codex-resume",
+        }, {
+            "group": "VC 2026", "title": "新建 Codex 会话（跟随明暗，16 色）",
+            "words": "new codex adaptive theme", "command": "vc-tabs.codex-new",
+        }]}, indent=2, ensure_ascii=False) + "\n",
     )
     _write_text(dst_dir / "sidebar.js", _patch_sidebar_js(_read_text(src_dir / "sidebar.js")))
 
@@ -752,10 +776,11 @@ def _build_vc_side(home: Path, dest: Path) -> None:
 
     _copy_mod_base(src_dir, dst_dir)
     _write_text(dst_dir / "vc-theme.js", VC_THEME_JS)
+    shutil.copyfile(ROOT / "mods/vc-source/look.js", dst_dir / "look.js")
     _write_text(dst_dir / "brand.svg", BRAND_SVG)
     _write_text(
         dst_dir / "mod.json",
-        json.dumps({"place": "none", "title": "Dark 2026 Sidebar"}, indent=2) + "\n",
+        json.dumps({"place": "none", "title": "VC 2026 Sidebar"}, indent=2) + "\n",
     )
     _write_text(dst_dir / "sidebar.js", _patch_sidebar_js(_read_text(src_dir / "sidebar.js")))
     _write_text(dst_dir / "main.js", _patch_vc_side_main(_read_text(src_dir / "main.js")))
@@ -773,16 +798,17 @@ def _build_vc_pane(home: Path, dest: Path) -> None:
 
     _copy_mod_base(src_dir, dst_dir)
     _write_text(dst_dir / "vc-theme.js", VC_THEME_JS)
+    shutil.copyfile(ROOT / "mods/vc-source/look.js", dst_dir / "look.js")
     _write_text(
         dst_dir / "mod.json",
-        json.dumps({"place": "none", "title": "Dark 2026 Pane Header"}, indent=2) + "\n",
+        json.dumps({"place": "none", "title": "VC 2026 Pane Header"}, indent=2) + "\n",
     )
 
     main_js = _read_text(src_dir / "main.js")
     main_js = _replace_once(
         main_js,
         'import { panes, props, run, theme, home } from "herdr";',
-        'import { panes, props, run, theme, home } from "herdr";\n'
+        'import { panes, props, run, theme, home, window, settings, spaces } from "herdr";\n'
         'import { paneFocusEdge, blockedBadge } from "./vc-theme.js";',
         "vc-pane imports",
     )
@@ -820,6 +846,22 @@ def _build_vc_pane(home: Path, dest: Path) -> None:
         '      .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))',
         '      .when(st === "blocked", el => el.child(background ? div().flex_none().px(6).h(17).flex().items_center().rounded(4).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you") : blockedBadge("Needs you")))',
         "vc-pane blocked badge",
+    )
+    # Keep this target anchored. Hovering reveals the split/close controls
+    # to its left, never under a pointer moving towards the resume button.
+    close = '        .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane })))'
+    main_js = _replace_once(
+        main_js,
+        close + ";",
+        close + "\n" + """      .when(p.focused && (p.app === "codex" || p.program?.key === "codex")
+        && window()?.platform === "windows" && !settings().wsl && !spaces().find(s => s.active)?.machine,
+        el => el.child(h_flex().id("vc-codex-resume").flex_none().h(20).px(6).items_center().rounded(4)
+          .gap(4).text_size(11).text_color(t.accent).cursor_pointer().hover(s => s.bg(t.hover))
+          .accessibility_label("恢复 Codex 会话，跟随明暗")
+          .tooltip("在新标签页选择要恢复的 Codex 会话，输入框跟随明暗（16 色）")
+          .on_click((_e, cx) => { cx.stop_propagation(); run("vc-tabs.codex-resume"); })
+          .child(svg("mods/workspace-chrome/terminal.svg").size(13)).child("恢复 · 跟随明暗")));""",
+        "vc-pane adaptive Codex shortcut",
     )
     _write_text(dst_dir / "main.js", main_js)
 
@@ -975,7 +1017,7 @@ def _derive_layout(stock_layout: dict, *, right: bool, default_font: str | None 
     tree = copy.deepcopy(stock_layout)
     sash = {"width": 1, "color": "border", "hover": "#9566ff", "active": "#03edf9"}
 
-    tree["title"] = "Dark 2026 (Right)" if right else "Dark 2026 (Left)"
+    tree["title"] = "VC 2026 (Right)" if right else "VC 2026 (Left)"
     tree["preview"] = "mods/vc-tabs/preview-right.svg" if right else "mods/vc-tabs/preview-left.svg"
     tree["theme"] = "vc-dark"
     tree["titlebar"] = "none"
@@ -1034,18 +1076,18 @@ def _derive_layout(stock_layout: dict, *, right: bool, default_font: str | None 
                     "content": {"mod": "vc-side", "props": {"part": "spaces"}},
                 },
                 {
-                    "id": "source-control",
-                    "type": "block",
-                    "size": {"weight": 3},
-                    "min": 1,
-                    "content": {"mod": "vc-source"},
-                },
-                {
                     "id": "agents",
                     "type": "block",
                     "size": {"weight": 1},
                     "min": 72,
                     "content": {"mod": "vc-side", "props": {"part": "agents"}},
+                },
+                {
+                    "id": "source-control",
+                    "type": "block",
+                    "size": {"weight": 3},
+                    "min": 1,
+                    "content": {"mod": "vc-source"},
                 },
             ],
         },

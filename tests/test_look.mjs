@@ -1,0 +1,121 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { findNode } from "../mods/vc-source/model.js";
+
+const source = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const url = text => "data:text/javascript;base64," + Buffer.from(text).toString("base64");
+
+// Run the installed command listener against an in-memory Herdr home.
+const api = url(`
+  export const appHome = () => "/app";
+  export const shared = () => "vc-left";
+  export const readTextFile = async path => globalThis.host.files.get(path) ?? null;
+  export const writeTextFile = async (...args) => globalThis.host.write(...args);
+  export const nextCommand = async () => globalThis.host.next();
+  export const focused = () => ({cwd: "project with spaces"});
+  export const spaces = () => [{id:"s1", active:true, machine:globalThis.host.machine}];
+  export const settings = () => ({});
+  export const window = () => ({platform:"windows"});
+  export const layout = () => globalThis.host.layout("left");
+  export const theme = () => ({background:layout().theme === "vc-light" ? "#F6F7FA" : "#121314"});
+  export const run = (...args) => globalThis.host.calls.push(args);
+  export const notify = msg => globalThis.host.messages.push(msg);
+`);
+const look = url(source("../mods/vc-source/look.js").replace('"herdr"', JSON.stringify(api)));
+const actions = await import(url(source("../scripts/tab-actions.js")
+  .replace('"herdr"', JSON.stringify(api))
+  .replace('"./look.js"', JSON.stringify(look))
+  .replace('"./sidebar.js"', JSON.stringify(url("export " + findNode.toString())))));
+
+const home = side => "/app/layouts/vc-" + side + ".json";
+const wall = "/app/.customize-herdr/wallpaper.json";
+const frame = digit => "backgrounds/vc-bg-" + digit.repeat(32) + ".jpg";
+const initial = {theme:"vc-dark", children:[
+  {id:"main", background:"border", content:{pane:{background:"background"}}},
+  {id:"source-control", size:{weight:3}},
+]};
+
+function createHost() {
+  return globalThis.host = {
+    calls: [], messages: [], writes: [],
+    files: new Map(["left", "right"].map(side => [home(side), JSON.stringify(initial)])),
+    layout(side) { return JSON.parse(this.files.get(home(side))); },
+    write(path, data, expected) {
+      assert.equal(this.files.get(path), expected);
+      this.files.set(path, data);
+      this.writes.push(path);
+    },
+    async send(...commands) {
+      const done = new Error("no more commands");
+      this.next = () => { if (!commands.length) throw done; return commands.shift(); };
+      await assert.rejects(actions.listen(), e => e === done);
+    },
+  };
+}
+
+test("light and dark roll together on both sides and keep the same wallpaper", async () => {
+  const h = createHost();
+  h.files.set(wall, JSON.stringify({ enabled:true, image:frame("a"), lightImage:frame("b"), terminalOpacity:0 }));
+  for (const [theme, image] of [["vc-light",frame("b")],["vc-dark",frame("a")]]) {
+    await h.send("toggle-theme");
+    for (const side of ["left", "right"]) {
+      const tree = h.layout(side);
+      assert.equal(tree.theme, theme);
+      assert.deepEqual(findNode(tree, "main").background, { image, fit:"cover" });
+      assert.equal(tree.terminal_opacity, 0);
+      assert.deepEqual(tree.children[1], initial.children[1]);
+    }
+  }
+  assert.deepEqual(h.writes, ["right","left","right","left"].map(home));
+  assert.deepEqual(h.messages, []);
+  h.files.delete(wall);
+  await h.send("toggle-theme");
+  assert.equal(h.layout("left").theme, "vc-light");
+  assert.equal(findNode(h.layout("left"), "main").background, "background");
+  assert.equal(h.layout("left").terminal_opacity, 1);
+});
+
+test("a concurrent layout edit survives a toggle, without a wallpaper", async () => {
+  const h = createHost(), original = h.write;
+  h.write = function(path) {
+    this.write = original;
+    this.files.set(path, JSON.stringify({...initial, font_size: 17}));
+    throw new Error("stale");
+  };
+  await h.send("toggle-theme");
+  assert.deepEqual(h.layout("right"), {...initial, theme:"vc-light", font_size:17});
+  assert.deepEqual(h.layout("left"), {...initial, theme:"vc-light"});
+  assert.deepEqual(h.messages, []);
+});
+
+test("adaptive Codex launch is opt-in and always leaves the old terminal untouched", async () => {
+  const h = createHost();
+  await h.send("codex-new", "codex-resume");
+  assert.equal(h.calls.length, 2);
+  for (const [i, [action, options]] of h.calls.entries()) {
+    assert.equal(action, "tab.new");
+    assert.equal(options.folder, "project with spaces");
+    assert.equal(options.space, "s1");
+    const script = options.argv.at(-1);
+    assert.match(script, /FORCE_COLOR='1'/);
+    assert.equal(script.endsWith(" resume"), i === 1);
+    assert.doesNotMatch(script, /--last|project with spaces/);
+  }
+  h.machine = "remote";
+  await h.send("codex-resume");
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.messages.length, 1);
+  assert.deepEqual(h.writes, []);
+});
+
+test("light ANSI colors remain legible over a 20% black wallpaper", () => {
+  const theme = JSON.parse(source("../themes/vc-light.json"));
+  const brightness = (hex, amount) => hex.slice(1).match(/../g).reduce((sum, pair, i) => {
+    const c = Math.floor(parseInt(pair, 16) * amount) / 255;
+    return sum + [0.2126,0.7152,0.0722][i] * (c <= 0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4);
+  }, 0.05);
+  for (const fg of [theme.foreground, ...theme.ansi]) {
+    assert.ok(brightness(theme.background, 0.8) / brightness(fg, 1) >= 4.5, fg);
+  }
+});

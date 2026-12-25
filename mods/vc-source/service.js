@@ -1,4 +1,5 @@
-import { appHome, exec, readTextFile, writeTextFile, pickFolder } from "herdr";
+import { appHome, exec, pickFolder } from "herdr";
+import { syncLook } from "./look.js";
 import { PYTHON } from "./runtime.js";
 import { findNode } from "./model.js";
 
@@ -19,7 +20,7 @@ export function git(action, root, ...args) {
 
 // A single Herdr VM spans layout switches. New window, new random image.
 // The image paths differ on each roll so the native GPU texture cache reloads.
-const session = globalThis[Symbol.for("vc.wallpaper.v1")] ??= {};
+const session = globalThis[Symbol.for("vc.wallpaper.v2")] ??= {};
 export async function wallpaper(args) {
   if (args?.[0] === "--gallery") {
     const folder = await pickFolder({ prompt: "选择背景图库" });
@@ -32,21 +33,7 @@ export async function wallpaper(args) {
     const state = !args && session.state ? session.state :
       await invoke("wallpaper", [appHome(), ...(args || [])], 60000);
     session.state = state;
-    for (const side of ["left", "right"]) {
-      const file = appHome() + "/layouts/vc-" + side + ".json";
-      const source = await readTextFile(file);
-      if (!source) continue;
-      const tree = JSON.parse(source);
-      const main = findNode(tree, "main");
-      if (!main?.content?.pane || !findNode(tree, "source-control")) continue;
-      const current = main.background?.image;
-      if (!state.image && !current?.startsWith("backgrounds/vc-bg-")) continue;
-      if (current === state.image && tree.terminal_opacity === state.terminalOpacity) continue;
-      main.background = state.image ? {image: state.image, fit: "cover"} : "background";
-      main.content.pane.background = state.image ? "#12131400" : "background";
-      tree.terminal_opacity = state.image ? state.terminalOpacity : 1;
-      await writeTextFile(file, JSON.stringify(tree, null, 2) + "\n", source);
-    }
+    await syncLook(findNode, null, state);
     return state;
   } finally { session.loading = false; }
 }
