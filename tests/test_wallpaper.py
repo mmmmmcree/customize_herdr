@@ -189,6 +189,106 @@ class Wallpaper(unittest.TestCase):
         self.assertIsNotNone(self.cli("--next")["image"])
         self.assertEqual((self.pictures / "first.png").read_bytes(), PIXEL)
 
+    def test_fixed_image_pin_and_restart_idempotency(self):
+        target = (self.pictures / "second.PNG").resolve()
+        pinned = self.cli("--image", target)
+        self.assertTrue(pinned["enabled"])
+        self.assertEqual(pinned["fixed"], str(target))
+        self.assertEqual(pinned["gallery"], str(self.pictures.resolve()))
+        self.assertEqual(self.selected(), "second.PNG")
+        self.assertTrue((self.home / pinned["image"]).is_file())
+        self.assertTrue((self.home / pinned["lightImage"]).is_file())
+        for _ in range(3):
+            self.assertEqual(self.cli(), pinned)
+
+    def test_fixed_image_style_rerender_and_missing_frame_recovery(self):
+        target = (self.pictures / "second.PNG").resolve()
+        pinned = self.cli("--image", target)
+        changed = self.cli("--opacity", "0.35")
+        self.assertEqual(changed["fixed"], str(target))
+        self.assertEqual(self.selected(), "second.PNG")
+        self.assertNotEqual(changed["image"], pinned["image"])
+        self.assertEqual(changed["opacity"], 0.35)
+        blurred = self.cli("--blur", "4")
+        self.assertEqual(blurred["fixed"], str(target))
+        self.assertEqual(self.selected(), "second.PNG")
+        self.assertEqual(blurred["blur"], 4)
+        self.assertNotEqual(blurred["image"], changed["image"])
+
+        # Removing only one frame or both frames regenerates from fixed.
+        (self.home / blurred["image"]).unlink()
+        rebuilt_one = self.cli()
+        self.assertEqual(rebuilt_one["fixed"], str(target))
+        self.assertEqual(self.selected(), "second.PNG")
+        self.assertNotEqual(rebuilt_one["image"], blurred["image"])
+        for key in ("image", "lightImage"):
+            (self.home / rebuilt_one[key]).unlink(missing_ok=True)
+        restored = self.cli()
+        self.assertEqual(restored["fixed"], str(target))
+        self.assertEqual(self.selected(), "second.PNG")
+        self.assertTrue((self.home / restored["image"]).is_file())
+        self.assertTrue((self.home / restored["lightImage"]).is_file())
+
+    def test_fixed_image_rejects_invalid_targets(self):
+        target = (self.pictures / "second.PNG").resolve()
+        pinned = self.cli("--image", target)
+        corrupt = self.root / "corrupt.png"
+        corrupt.write_bytes(b"not-an-image")
+        cache_name = self.root / ("vc-bg-" + "a" * 32 + ".png")
+        cache_name.write_bytes(PIXEL)
+        bad_targets = [self.root / "missing.png", self.pictures, corrupt, cache_name, "relative.png"]
+        link = self.root / "link.png"
+        try:
+            os.symlink(target, link)
+            bad_targets.append(link)
+        except OSError:
+            pass  # Unprivileged Windows hosts may disallow creating symlinks.
+        for bad in bad_targets:
+            res = self.cli("--image", bad)
+            self.assertIn("warning", res)
+            self.assertEqual(res["fixed"], str(target))
+            self.assertEqual(self.cli("--current"), pinned)
+
+    def test_fixed_image_off_and_exit_on_next_or_gallery(self):
+        target = (self.pictures / "second.PNG").resolve()
+        self.cli("--image", target)
+        off = self.cli("--off")
+        self.assertFalse(off["enabled"])
+        self.assertEqual(self.cli(), off)
+
+        rolled = self.cli("--next")
+        self.assertTrue(rolled["enabled"])
+        self.assertEqual(rolled["fixed"], "")
+        self.assertNotEqual(self.selected(), "second.PNG")
+
+        self.cli("--image", target)
+        gallery = self.cli("--gallery", self.pictures)
+        self.assertEqual(gallery["fixed"], "")
+        self.assertTrue(gallery["enabled"])
+
+    def test_fixed_image_without_pillow_and_locked_cleanup(self):
+        target = (self.pictures / "second.PNG").resolve()
+        minimal = self.cli("--image", target, minimal=True)
+        self.assertTrue(minimal["enabled"])
+        self.assertEqual(minimal["fixed"], str(target))
+        self.assertEqual(minimal["image"], minimal["lightImage"])
+        self.assertEqual(self.cli(minimal=True), minimal)
+
+        # Retry stale locked entries on bare fixed invocation without clobbering previous.
+        stale_name = "backgrounds/vc-bg-" + "e" * 32 + ".png"
+        stale_path = self.home / stale_name
+        stale_path.write_bytes(PIXEL)
+        state = json.loads(self.state.read_text(encoding="utf-8"))
+        prev = state["previous"]
+        state["locked"] = [stale_name]
+        self.state.write_text(json.dumps(state), encoding="utf-8")
+        after = self.cli(minimal=True)
+        self.assertEqual(after["image"], minimal["image"])
+        self.assertFalse(stale_path.exists())
+        updated = json.loads(self.state.read_text(encoding="utf-8"))
+        self.assertNotIn("locked", updated)
+        self.assertEqual(updated["previous"], prev)
+
 
 if __name__ == "__main__":
     unittest.main()

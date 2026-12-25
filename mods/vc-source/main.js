@@ -242,7 +242,9 @@ export default class SourceControl extends View {
       const w = this.wall || {opacity: 0.2, blur: 0};
       const set = (...args) => cx => this.background(cx, args);
       item("gallery", "选择背景图库…", set("--gallery"), "folder");
-      if (w.gallery) panel.child(div().text_size(11).px(8).text_color(t.muted).truncate().tooltip(w.gallery).child(w.gallery));
+      const sourcePath = w.fixed || w.gallery;
+      if (sourcePath) panel.child(div().text_size(11).px(8).text_color(t.muted).truncate().tooltip(sourcePath)
+        .child(w.fixed ? "固定：" + sourcePath : sourcePath));
       item("next", "随机换一张", set("--next"), "layers");
       const adjust = (label, id, current, step, max, unit) => {
         const change = sign => set("--" + id, String(Math.round(Math.max(0,
