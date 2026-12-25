@@ -1,0 +1,7 @@
+{
+  "folders": [
+    { "name": "App", "path": "app" },
+    { "name": "Engine", "path": "lib/engine" },
+    { "name": "Tools", "path": "tools" }
+  ]
+}

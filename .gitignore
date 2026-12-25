@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.error
+gpui-kit.d.ts
+jsconfig.json
+.venv/
+.DS_Store
+.vscode/
+.cache/
+.coverage
+*.log
+local/
