@@ -31,6 +31,10 @@ python scripts/install.py
 
 「跟随明暗」仅用于本机 Windows，需要 PowerShell 及 PATH 中的 Codex CLI。它在子进程中设置 `FORCE_COLOR=1`，输入行使用终端背景，Codex 和继承该变量的工具可能只显示 16 色。不会修改系统环境变量、默认启动命令或关闭原标签页。
 
+## 连接 IP 会变化的 Windows 电脑
+
+已有 [dflink](https://github.com/mmmmmcree/dflink) 配对时，可按 [Herdr 远程连接与首次 SSH 设置](docs/dflink.md) 添加远程机器。Herdr 每次重连都按配对设备 ID 查询最新地址，SSH 单独验证主机密钥。此功能独立启用，安装主题不会开通远程登录。
+
 ## 多仓库工作区
 
 把 [示例清单](examples/project.version-control-workspace) 保存到项目根目录，例如 `Studio.version-control-workspace`。名称仅用于显示，路径相对于清单文件。每个目录对应一个本地 Git 仓库。
