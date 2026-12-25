@@ -3,6 +3,7 @@
 from base64 import b64decode
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -81,6 +82,27 @@ class Wallpaper(unittest.TestCase):
         self.assertTrue(self.cli("--next")["enabled"])
         for original in self.pictures.iterdir():
             self.assertEqual(original.read_bytes(), PIXEL)
+
+    @unittest.skipIf(Image is None, "requires a local Pillow to simulate a wheel without network")
+    def test_private_pillow_is_visible_in_isolated_mode(self):
+        # -S removes all site packages, so only the mod-local copy can succeed.
+        mod = self.home / "mods/vc-source"
+        mod.mkdir(parents=True)
+        shutil.copyfile(SCRIPT, mod / "wallpaper.py")
+        packages = Path(Image.__file__).parent.parent
+        for name in ("PIL", "pillow.libs"):
+            if (packages / name).is_dir():
+                shutil.copytree(packages / name, mod / ".pillow" / name,
+                                ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for args in (("--gallery", self.pictures), ("--blur", "5")):
+            proc = subprocess.run([sys.executable, "-I", "-S", mod / "wallpaper.py", self.home, *args],
+                                  env={**os.environ, "APPDATA": str(self.root)},
+                                  check=True, capture_output=True)
+            active = json.loads(proc.stdout)
+            self.assertNotIn("warning", active)
+            self.assertNotEqual(active["image"], active["lightImage"])
+            self.assertEqual(active["terminalOpacity"], 0)
+        self.assertFalse(list((mod / ".pillow").rglob("*.pyc")))
 
     def test_without_pillow(self):
         self.cli("--gallery", self.pictures, minimal=True)

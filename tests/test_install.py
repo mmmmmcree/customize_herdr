@@ -47,6 +47,7 @@ class InstallerTests(unittest.TestCase):
         for context in (
             patch.object(install, "ROOT", self.repo),
             patch.object(install, "_build", self.build),
+            patch.object(install, "_pillow_works", return_value=True),
             patch.object(install, "_herdr", return_value="mock-herdr"),
             patch.object(install.subprocess, "run", side_effect=self.cli),
             patch.object(install.time, "sleep"),
@@ -101,6 +102,65 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.calls[-1], ("switch", "my-layout"))
         self.assertEqual(snapshot(self.home), before)
         install.deploy(self.home, remove=True)
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_pillow_installs_privately_once_and_uninstalls_with_mod(self):
+        before = snapshot(self.home)
+        private = self.home / install.PILLOW
+        downloads = []
+
+        def pip(args, **kwargs):
+            self.assertEqual(args[:5], [sys.executable, "-I", "-m", "pip", "install"])
+            for flag in ("--only-binary=:all:", "--no-compile", "--no-input"):
+                self.assertIn(flag, args)
+            target = Path(args[args.index("--target") + 1])
+            self.assertTrue(target.is_relative_to(self.home))
+            self.assertNotEqual(target, private)
+            downloads.append(target)
+            put(target / "PIL/__init__.py", "wheel")
+            put(target / "pillow.dist-info/licenses/LICENSE", "license")
+            return subprocess.CompletedProcess(args, 0)
+
+        def available(folder=None):
+            return folder is not None and (folder / "PIL/__init__.py").is_file()
+
+        with patch.object(install, "_herdr", return_value=None), \
+                patch.object(install, "_pillow_works", side_effect=available), \
+                patch.object(install.subprocess, "run", side_effect=pip):
+            install.deploy(self.home, no_switch=True)
+            self.assertEqual((private / "PIL/__init__.py").read_bytes(), b"wheel")
+            self.assertTrue((private / "pillow.dist-info/licenses/LICENSE").is_file())
+            installed = snapshot(self.home)
+            install.deploy(self.home, no_switch=True)
+            install.deploy(self.home, no_switch=True, offline=True)
+            self.assertEqual(snapshot(self.home), installed)
+            self.assertEqual(len(downloads), 1)
+            install.deploy(self.home, no_switch=True, remove=True)
+        self.assertEqual(snapshot(self.home), before)
+        self.assertFalse(private.exists())
+
+    def test_no_download_if_offline_and_native_fallback_when_pip_fails(self):
+        with patch.object(install, "_herdr", return_value=None), \
+                patch.object(install, "_pillow_works", return_value=False), \
+                patch.object(install.subprocess, "run") as pip:
+            install.deploy(self.home, no_switch=True, offline=True)
+            pip.assert_not_called()
+            pip.return_value = subprocess.CompletedProcess([], 1)
+            for failure in (None, subprocess.TimeoutExpired("pip", 90)):
+                pip.side_effect = failure
+                with redirect_stderr(io.StringIO()) as warnings:
+                    install.deploy(self.home, no_switch=True)
+                self.assertIn("native wallpaper opacity", warnings.getvalue())
+                self.assertFalse((self.home / install.PILLOW).exists())
+                self.assertTrue((self.home / "mods/vc-source/main.js").is_file())
+            self.assertEqual(pip.call_count, 2)
+
+    def test_pillow_is_rolled_back_with_a_rejected_layout(self):
+        before = snapshot(self.home)
+        with patch.object(install, "_pillow_files", return_value={install.PILLOW + "PIL/a": b"x"}), \
+                patch.object(install, "_switch", side_effect=RuntimeError("rejected")):
+            with self.assertRaisesRegex(RuntimeError, "rejected"):
+                install.deploy(self.home)
         self.assertEqual(snapshot(self.home), before)
 
     def test_offline_install_restores_original_and_leaves_extra_files(self):

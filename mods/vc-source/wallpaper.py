@@ -13,9 +13,16 @@ import sys
 import tempfile
 import uuid
 
+# Herdr uses python -I, so user-site and PYTHONPATH are deliberately ignored.
+# Load only this mod's private wheel when the installer supplied one.
+private = Path(__file__).resolve().with_name(".pillow")
+if private.is_dir():
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(private))
+
 try:
     from PIL import Image, ImageFilter, ImageOps
-except ImportError:
+except (ImportError, OSError):
     Image = None
 
 FORMATS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
@@ -255,7 +262,7 @@ def main():
         result["warning"] = str(error)
     result.update({key: state[key] for key in DEFAULTS})
     if Image is None and state["image"] and state["blur"]:
-        result.setdefault("warning", "未安装 Pillow，已保留透明度，暂不应用模糊")
+        result.setdefault("warning", "暂时无法使用模糊，已保留透明度。联网后重新运行安装脚本即可重试")
     print(json.dumps(result, ensure_ascii=True))
 
 

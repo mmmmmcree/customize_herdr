@@ -14,9 +14,11 @@ cd customize_herdr
 python scripts/install.py
 ```
 
+安装脚本会自动检测壁纸模糊和明暗预合成所需的 Pillow。已有可用版本时直接复用，否则通过 pip 下载与当前 Python 匹配的二进制包，安装到 Herdr 的 `mods/vc-source/.pillow/`。无需单独执行 pip 命令，也不会修改全局 Python 环境。
+
 默认左侧，侧栏底部的图层按钮打开背景设置，旁边的停靠按钮切换左右。首次安装就想停靠在右侧可运行 `python scripts/install.py --side right`。已安装后可从「源代码管理 → …」切换侧栏位置，或者打开 Herdr 命令面板搜索 `dock`。非 Git 目录也可以通过命令面板切换。左右布局各自保留 Herdr 的尺寸状态。
 
-安装器读取本机 Herdr 自带的布局和模组，生成独立的 `vc-left` / `vc-right` 布局、`vc-dark` 与 `vc-light` 主题和 `vc-*` 模组。默认目录为 `~/.config/herdr-app`，支持 `HERDR_APP_HOME` 和 `--home PATH`。离线部署可加 `--no-switch`，之后从 Herdr 布局选择器启用。已在 Windows 的 Herdr 0.1.21 上进行开发，升级 Herdr 后可重新安装以适配新版内置模组。
+安装器读取本机 Herdr 自带的布局和模组，生成独立的 `vc-left` / `vc-right` 布局、`vc-dark` 与 `vc-light` 主题和 `vc-*` 模组。默认目录为 `~/.config/herdr-app`，支持 `HERDR_APP_HOME` 和 `--home PATH`。加 `--no-switch` 可跳过布局切换，之后从 Herdr 布局选择器启用。已在 Windows 的 Herdr 0.1.21 上进行开发，升级 Herdr 后可重新安装以适配新版内置模组。
 
 ## 明暗切换与终端输入框
 
@@ -67,11 +69,9 @@ python scripts/install.py
 
 在 Herdr 命令面板搜索 `wallpaper`，选择「选择背景图库」或「背景图片设置」。可在图库中随机切换图片、调整图片不透明度、模糊或关闭背景。每次启动时随机选择一张可用图片，尽量避免与上一次重复。支持 JPG、PNG、BMP、WebP。背景显示在终端区域，侧栏保持纯色以便阅读。使用 Pillow 时，同一张图会生成深浅两个本地缓存，切换主题无需重新抽图。
 
-初次启用时尝试读取本机 VS Code 的 `backgroundCover.randomImageFolder`、`backgroundCover.opacity` 和 `backgroundCover.blur`。没有现成配置时可直接选择文件夹。图片和选择记录仅保留在本机。安装 Pillow 可启用模糊和预合成，未安装时使用 Herdr 原生透明度。
+初次启用时尝试读取本机 VS Code 的 `backgroundCover.randomImageFolder`、`backgroundCover.opacity` 和 `backgroundCover.blur`。没有现成配置时可直接选择文件夹。图片和选择记录仅保留在本机。
 
-```powershell
-python -m pip install Pillow
-```
+离线安装可以加 `--offline` 跳过下载。如果没有可用的 Pillow 且无法下载，主题和随机壁纸仍可使用，透明度由 Herdr 处理，暂时没有模糊和预合成。恢复联网后重新运行 `python scripts/install.py` 即可重试。
 
 ## 更新与恢复
 
@@ -80,7 +80,7 @@ git pull --ff-only
 python scripts/install.py
 ```
 
-运行 `python scripts/uninstall.py` 还原原先的同名文件及布局。切回 Herdr 自带布局可直接运行 `herdr-app do layout.switch --name main`。安装器在 Herdr 配置目录的 `.customize-herdr` 中记录安装清单、原文件备份和本机壁纸偏好。遇到手动修改过的已安装模组会停止覆盖，手改布局会先归档。建议在本仓库中维护定制并重新安装。
+运行 `python scripts/uninstall.py` 还原原先的同名文件及布局，同时移除本安装器安装的 Pillow 副本。切回 Herdr 自带布局可直接运行 `herdr-app do layout.switch --name main`。安装器在 Herdr 配置目录的 `.customize-herdr` 中记录安装清单、原文件备份和本机壁纸偏好。遇到手动修改过的已安装模组会停止覆盖，手改布局会先归档。建议在本仓库中维护定制并重新安装。
 
 ## 验证与素材
 

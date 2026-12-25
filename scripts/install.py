@@ -19,6 +19,15 @@ LAYOUTS = ("vc-left", "vc-right")
 ASSETS = {"layouts/vc-left.json", "layouts/vc-right.json", "themes/vc-dark.json", "themes/vc-light.json"}
 STATE = ".customize-herdr"
 MANIFEST = STATE + "/manifest.json"
+PILLOW = "mods/vc-source/.pillow/"
+PILLOW_CHECK = """
+import io, sys
+if len(sys.argv) > 1:
+    sys.path.insert(0, sys.argv[1])
+from PIL import Image, ImageFilter, ImageOps
+frame = ImageOps.exif_transpose(Image.new("RGB", (2, 2)))
+frame.filter(ImageFilter.GaussianBlur(1)).save(io.BytesIO(), "JPEG")
+"""
 
 
 def _herdr():
@@ -65,7 +74,8 @@ def _package(home, dest, exe):
     _build(home, dest)
     source = dest / "mods/vc-source"
     shutil.copytree(ROOT / "mods/vc-source", source,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git", "gpui-kit.d.ts", "jsconfig.json"))
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".git", ".pillow",
+                                                  "gpui-kit.d.ts", "jsconfig.json"))
     (source / "runtime.js").write_text(
         f"export const PYTHON = {json.dumps(sys.executable)};\n", encoding="utf-8")
 
@@ -139,6 +149,50 @@ def _owned(home, key):
     ):
         raise ValueError(f"Unexpected file in package or manifest: {key}")
     return _path(home, key)
+
+
+def _pillow_works(folder=None):
+    """Match the isolated wallpaper process. Never mistake user-site PIL for a usable install."""
+    cmd = [sys.executable, "-I", "-B"]
+    if folder is not None:
+        cmd.append("-S")  # Test only the private copy, even if a system copy exists.
+    cmd.extend(["-c", PILLOW_CHECK])
+    if folder is not None:
+        cmd.append(str(folder))
+    try:
+        return subprocess.run(cmd, capture_output=True, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _pillow_files(home, work, old, offline):
+    """Stage an optional wheel alongside the mod, using normal install/rollback ownership."""
+    cached = {k: _read(_owned(home, k)) for k in old if k.startswith(PILLOW)}
+    if cached and all(data is not None and _digest(data) == old[k]["installed"]
+                      for k, data in cached.items()) and _pillow_works(_path(home, PILLOW)):
+        print("Reusing private Pillow for wallpapers.")
+        return cached
+    if _pillow_works():
+        print("Using Pillow from the selected Python interpreter.")
+        return {}
+    reason = "offline mode"
+    if not offline:
+        print("Installing private Pillow for wallpapers...", flush=True)
+        target = work / "pillow"
+        cmd = [sys.executable, "-I", "-m", "pip", "install", "--disable-pip-version-check",
+               "--no-input", "--retries", "1", "--timeout", "10", "--only-binary=:all:",
+               "--no-deps", "--no-compile", "--target", str(target), "Pillow>=10"]
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=90)
+            if result.returncode == 0 and _pillow_works(target):
+                return {PILLOW + p.relative_to(target).as_posix(): p.read_bytes()
+                        for p in sorted(target.rglob("*")) if p.is_file()}
+            reason = "pip or wheel verification failed"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            reason = type(exc).__name__
+    print(f"Warning: Pillow unavailable ({reason}). Using native wallpaper opacity without "
+          "blur. Rerun the installer when online to retry.", file=sys.stderr)
+    return {}
 
 
 def _plan(home, old, files, previous):
@@ -232,7 +286,7 @@ def _apply(home, work, changes, activate):
                 parent = parent.parent
 
 
-def deploy(home: Path, *, remove=False, side=None, no_switch=False):
+def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=False):
     home = home.expanduser().resolve()
     if not (home / "layouts/main.json").is_file():
         raise ValueError(f"Missing {home / 'layouts/main.json'}. Start Herdr once first.")
@@ -255,6 +309,8 @@ def deploy(home: Path, *, remove=False, side=None, no_switch=False):
         }
         if saved["version"] != 1 or not isinstance(saved["files"], dict):
             raise ValueError(f"Unsupported manifest: {manifest}")
+        if not remove:
+            files.update(_pillow_files(home, work, saved["files"], offline))
         changes = _plan(home, saved["files"], files, saved["previous"])
         activate = None
         if remove:
@@ -284,6 +340,7 @@ def main(remove=False):
     parser.add_argument("--home", type=Path, default=default_home, help="Herdr configuration directory")
     parser.add_argument("--no-switch", action="store_true", help="Skip the layout switch")
     if not remove:
+        parser.add_argument("--offline", action="store_true", help="Use existing Pillow only, without downloads")
         parser.add_argument("--side", choices=("left", "right"), help="Dock Spaces on this side")
     try:
         deploy(remove=remove, **vars(parser.parse_args()))
