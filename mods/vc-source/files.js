@@ -1,5 +1,5 @@
 import { div, image } from "gpui-kit";
-import { band, icon } from "./ui.js";
+import { counter, icon } from "./ui.js";
 import { h_flex, v_flex, HoverCard } from "gpui-base";
 import { theme } from "herdr";
 import { entries, iconFor, totals } from "./model.js";
@@ -30,14 +30,6 @@ function rowsFor(files, tree, folds, prefix) {
 
 function material(name) {
   return image("mods/vc-source/icons/" + name + ".svg").size(16).flex_none();
-}
-
-function badge(count) {
-  return h_flex().relative().flex_none().items_center().justify_center()
-    .min_w(18).h(17).rounded_full().overflow_hidden().bg("#478FFF")
-    .child(band())
-    .child(div().relative().px(5).text_color("#10141B").font_semibold().text_size(11)
-      .line_height("16px").child(String(count)));
 }
 
 function hover(trigger, id, values, label, detail) {
@@ -131,7 +123,7 @@ export function fileGroups(status, { tree, folds, action, toggle, repoKey }) {
       header.child(button(id, staged ? "unstage" : "stage", staged ? "取消暂存所有更改" : "暂存所有更改",
         icon(staged ? "minus" : "plus", 18), []));
     }
-    header.child(div().flex_none().ml(5).child(badge(files.length)));
+    header.child(div().flex_none().ml(5).child(counter(files.length)));
     list.child(hover(header, id, totals(files), title, files.length + " 个文件"));
     if (closed) continue;
 

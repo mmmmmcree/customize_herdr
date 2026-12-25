@@ -1,5 +1,5 @@
 import { div, PathBuilder } from "gpui-kit";
-import { h_flex, v_flex, HoverCard, v_virtual_list, Scrollbar } from "gpui-base";
+import { h_flex, v_flex, HoverCard } from "gpui-base";
 import { checking, settings, theme } from "herdr";
 import { git } from "./service.js";
 import { decorations, layoutLanes } from "./lanes.js";
@@ -170,7 +170,7 @@ function tracks(row, columns, available, height, head, merge, background) {
 const graphs = new WeakMap();
 
 export function graphView(commits, {
-  onSelect, selected, onMore, size = 13, width = 300, remotes, root,
+  onSelect, selected, onMore, size = 13, width = 300, remotes, root, viewHeight = 180,
 } = {}) {
   const t = theme();
   if (!commits.length) {
@@ -211,10 +211,10 @@ export function graphView(commits, {
       .trigger(trigger).content(commitCard(commit, refs, key));
   }
 
-  const id = "history-list";
   const count = commits.length + (onMore ? 1 : 0);
-  return div().relative().size_full().overflow_hidden()
-    .child(v_virtual_list(id, count, height, i => commits[i]?.hash || "more",
-      ({ start, end }) => Array.from({ length: end - start }, (_, n) => rowAt(start + n))).size_full())
-    .child(Scrollbar.vertical(id).viewport_from_layout().absolute().inset_0());
+  // The native virtual-list layout pass cannot reliably size a HoverCard.
+  // Keep a fixed scrolling viewport and build only this page of history.
+  return v_flex().id("history-" + (root || "list")).w_full().h(viewHeight)
+    .overflow_y_scrollbar().mode("hover")
+    .children(Array.from({ length: count }, (_, index) => div().w_full().h(height).flex_none().child(rowAt(index))));
 }

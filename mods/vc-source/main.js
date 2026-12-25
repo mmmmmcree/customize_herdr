@@ -285,7 +285,7 @@ export default class SourceControl extends View {
   repositoryList() {
     const t = theme(), many = this.repos.length > 1;
     const result = v_flex().id("vc-repos").w_full().flex_none()
-      .max_h(Math.min(160, Math.max(50, this.height * 0.28))).overflow_y_scrollbar();
+      .h(Math.min(this.repos.length * 24, 160, Math.max(50, this.height * 0.28))).overflow_y_scrollbar();
     for (const repo of this.repos) {
       const active = repo.root === this.repo?.root;
       const item = row(24).px(8).text_size(12.5).when(active && many, e => e.bg(t.selected))
@@ -356,7 +356,7 @@ export default class SourceControl extends View {
     if (this.showHistory) {
       const h = Math.max(54, Math.min(370, Math.round(this.height * 0.32)));
       node.child(div().w_full().h(h).child(graphView(list, {
-        selected: this.selected, size: 12.5, width: this.width, root: this.repo.root, remotes: this.data.remotes,
+        selected: this.selected, size: 12.5, width: this.width, viewHeight: h, root: this.repo.root, remotes: this.data.remotes,
         onSelect: (c, cx) => { this.selected = c.hash; cx.notify(); },
         onMore: list.length >= this.limit && this.limit < 500 ? cx => {
           this.limit = Math.min(500, this.limit + 80);

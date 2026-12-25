@@ -1,0 +1,211 @@
+"""Exercise installs in a temporary Herdr home with a simulated CLI."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import install
+
+
+def put(path, contents):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(contents, encoding="utf-8")
+
+
+def snapshot(root):
+    return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+class InstallerTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.home = root / "test home - 示例"
+        self.repo = root / "repo"
+        self.mod = self.repo / "mods/vc-source"
+        self.shared = self.home / "shared.json"
+        self.layout = self.home / "layouts/vc-left.json"
+        self.manifest = self.home / install.MANIFEST
+        self.calls = []
+        for path in ("layouts/main.json", "layouts/my-layout.json", "settings.json",
+                     ".customize-herdr/wallpaper.json"):
+            put(self.home / path, '{"keep":true}')
+        put(self.shared, '{"layout":"my-layout","other":42}')
+        put(self.mod / "main.js", "version 1")
+        put(self.mod / "mod.json", '{"place":"none"}')
+        put(self.mod / "runtime.js", "placeholder")
+        for path in ("bridge.py", "icons/git.svg", "LICENSE.txt", "__pycache__/bridge.pyc"):
+            put(self.mod / path, "fixture")
+        for context in (
+            patch.object(install, "ROOT", self.repo),
+            patch.object(install, "_build", self.build),
+            patch.object(install, "_herdr", return_value="mock-herdr"),
+            patch.object(install.subprocess, "run", side_effect=self.cli),
+            patch.object(install.time, "sleep"),
+            redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+        ):
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+
+    def build(self, home, dest):
+        self.assertEqual(home, self.home)
+        for key in install.ASSETS:
+            put(dest / key, "{}")
+        put(dest / "mods/vc-side/main.js", "sidebar")
+        put(dest / "mods/vc-side/mod.json", '{"place":"none"}')
+
+    def cli(self, args, *, env, **kwargs):
+        self.assertEqual(args[0], "mock-herdr")
+        self.assertEqual(env["HERDR_APP_HOME"], str(self.home))
+        if args[1] == "check":
+            mod = Path(args[2])
+            self.assertTrue((mod / "main.js").exists())
+            self.assertNotEqual(mod.parent, self.home / "mods")
+            self.calls.append(("check", mod.name))
+        else:
+            self.assertEqual(args[1:4], ["do", "layout.switch", "--name"])
+            self.assertTrue((self.home / "layouts" / f"{args[4]}.json").exists())
+            self.calls.append(("switch", args[4]))
+            shared = json.loads(self.shared.read_bytes())
+            shared["layout"] = args[4]
+            put(self.shared, json.dumps(shared, separators=(",", ":")))
+        return subprocess.CompletedProcess(args, 0)
+
+    def test_checks_then_switches_and_preserves_right_across_updates(self):
+        before = snapshot(self.home)
+        install.deploy(self.home)
+        self.assertEqual(self.calls, [("check", "vc-side"), ("check", "vc-source"),
+                                      ("switch", "vc-left")])
+        installed = self.home / "mods/vc-source"
+        self.assertEqual((installed / "runtime.js").read_text(encoding="utf-8").strip(),
+                         f"export const PYTHON = {json.dumps(sys.executable)};")
+        for name in ("bridge.py", "icons/git.svg", "LICENSE.txt"):
+            self.assertTrue((installed / name).is_file())
+        self.assertFalse((installed / "__pycache__").exists())
+        install.deploy(self.home, side="right")
+        put(self.mod / "main.js", "version 2")
+        (self.mod / "icons/git.svg").unlink()
+        install.deploy(self.home)
+        self.assertEqual(self.calls[-1], ("switch", "vc-right"))
+        self.assertEqual((installed / "main.js").read_bytes(), b"version 2")
+        self.assertFalse((installed / "icons/git.svg").exists())
+        install.deploy(self.home, remove=True)
+        self.assertEqual(self.calls[-1], ("switch", "my-layout"))
+        self.assertEqual(snapshot(self.home), before)
+        install.deploy(self.home, remove=True)
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_offline_install_restores_original_and_leaves_extra_files(self):
+        put(self.layout, "original bytes")
+        put(self.home / "mods/vc-source/personal.txt", "keep")
+        before = snapshot(self.home)
+        with patch.object(install, "_herdr", return_value=None):
+            for remove in (False, False, True):
+                argv = ["script", "--home", str(self.home), "--no-switch"]
+                with patch.object(sys, "argv", argv):
+                    install.main(remove=remove)
+                if not remove:
+                    self.assertEqual(self.layout.read_bytes(), b"{}")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_wallpaper_fields_do_not_count_as_layout_edits(self):
+        layout = {"root": {"children": [
+            {"id": "main", "background": "border", "content": {"pane": {"background": "body"}}}
+        ]}}
+
+        def build(home, dest):
+            self.build(home, dest)
+            put(dest / "layouts/vc-left.json", json.dumps(layout))
+
+        with patch.object(install, "_build", build):
+            install.deploy(self.home)
+            edited = json.loads(self.layout.read_bytes())
+            edited["terminal_opacity"] = 0
+            main = edited["root"]["children"][0]
+            main["background"] = {"image": "backgrounds/abc.jpg"}
+            main["content"]["pane"].pop("background")
+            put(self.layout, json.dumps(edited, indent=4))
+            install.deploy(self.home)
+            self.assertEqual(json.loads(self.layout.read_bytes()), edited)
+            install.deploy(self.home, remove=True)
+            self.assertFalse((self.home / install.STATE / "edits").exists())
+            self.assertTrue((self.home / install.STATE / "wallpaper.json").is_file())
+
+    def test_other_layout_edits_archived_on_both_upgrade_and_remove(self):
+        put(self.layout, "pre-existing")
+        install.deploy(self.home)
+        put(self.layout, '{"my-layout-edit":true}')
+        install.deploy(self.home)
+        self.assertEqual(self.layout.read_bytes(), b"{}")
+        put(self.layout, "broken layout")
+        install.deploy(self.home, remove=True)
+        self.assertEqual(self.layout.read_bytes(), b"pre-existing")
+        archives = (self.home / install.STATE / "edits").rglob("vc-left.json")
+        self.assertEqual({path.read_bytes() for path in archives},
+                         {b'{"my-layout-edit":true}', b"broken layout"})
+
+    def test_reinstall_repairs_missing_files_and_rejects_corrupt_backups(self):
+        put(self.layout, "original")
+        install.deploy(self.home)
+        runtime = self.home / "mods/vc-source/runtime.js"
+        runtime.unlink()
+        install.deploy(self.home)
+        self.assertTrue(runtime.exists())
+        put(self.home / install.STATE / "originals/layouts/vc-left.json", "changed")
+        before = snapshot(self.home)
+        with self.assertRaisesRegex(ValueError, "backup"):
+            install.deploy(self.home, remove=True)
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_user_edits_are_never_silently_replaced(self):
+        install.deploy(self.home)
+        put(self.home / "mods/vc-source/main.js", "modified locally")
+        before = snapshot(self.home)
+        for remove in (False, True):
+            with self.assertRaisesRegex(ValueError, "Local edits"):
+                install.deploy(self.home, remove=remove)
+            self.assertEqual(snapshot(self.home), before)
+
+    def test_rejected_check_or_switch_does_not_leave_files(self):
+        put(self.layout, "pre-existing")
+        before = snapshot(self.home)
+        for command in ("check", "do"):
+            def fail(home, exe, *args):
+                if args[0] == command:
+                    self.assertEqual(self.layout.read_bytes(),
+                                     b"pre-existing" if command == "check" else b"{}")
+                    raise RuntimeError("rejected")
+            with patch.object(install, "_run", side_effect=fail), self.assertRaises(RuntimeError):
+                install.deploy(self.home)
+            self.assertEqual(snapshot(self.home), before)
+
+    def test_uninstall_respects_user_selected_layout(self):
+        install.deploy(self.home)
+        put(self.shared, '{"layout":"main"}')
+        self.calls.clear()
+        install.deploy(self.home, remove=True)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(json.loads(self.shared.read_bytes())["layout"], "main")
+
+    def test_untrusted_manifest_cannot_remove_other_files(self):
+        install.deploy(self.home)
+        info = json.loads(self.manifest.read_bytes())
+        info["files"]["mods/vc-side/../../settings.json"] = info["files"]["layouts/vc-left.json"]
+        put(self.manifest, json.dumps(info))
+        before = snapshot(self.home)
+        with self.assertRaisesRegex(ValueError, "Unexpected file"):
+            install.deploy(self.home, remove=True)
+        self.assertEqual(snapshot(self.home), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,85 @@
+# Customize Herdr
+
+为 Herdr 提供 Dark 2026 + One Dark Pro 深色主题、可左右停靠的侧栏和多仓库 Git 面板。切换 Space 时，面板跟随当前终端所在目录。日常的查看、暂存、提交和同步在侧栏完成，查看代码差异和处理冲突时打开 VS Code。
+
+<img src="docs/source-control.png" alt="Herdr 中的双仓库、暂存区和合并图表" width="310">
+
+## 安装
+
+在 Windows 上先安装并启动一次 Herdr 桌面版，保持窗口打开。需要 Git 和 Python 3.10 以上。可选安装 VS Code 并将 `code` 添加到 PATH，用于打开文件和对比。字体推荐 BitstromWera Nerd Font。
+
+```powershell
+git clone https://github.com/mmmmmcree/customize_herdr.git
+cd customize_herdr
+python scripts/install.py
+```
+
+默认左侧，侧栏底部的图层按钮打开背景设置，旁边的停靠按钮切换左右。首次安装就想停靠在右侧可运行 `python scripts/install.py --side right`。已安装后可从「源代码管理 → …」切换侧栏位置，或者打开 Herdr 命令面板搜索 `dock`。非 Git 目录也可以通过命令面板切换。左右布局各自保留 Herdr 的尺寸状态。
+
+安装器读取本机 Herdr 自带的布局和模组，生成独立的 `vc-left` / `vc-right` 布局、`vc-dark` 主题和 `vc-*` 模组。默认目录为 `~/.config/herdr-app`，支持 `HERDR_APP_HOME` 和 `--home PATH`。离线部署可加 `--no-switch`，之后从 Herdr 布局选择器启用。已在 Windows 的 Herdr 0.1.21 上进行开发，升级 Herdr 后可重新安装以适配新版内置模组。
+
+## 多仓库工作区
+
+把 [示例清单](examples/project.version-control-workspace) 保存到项目根目录，例如 `Studio.version-control-workspace`。名称仅用于显示，路径相对于清单文件。每个目录对应一个本地 Git 仓库。
+
+```json
+{
+  "folders": [
+    { "name": "App", "path": "app" },
+    { "name": "Engine", "path": "lib/engine" },
+    { "name": "Tools", "path": "tools" }
+  ]
+}
+```
+
+从 Herdr 打开项目目录，或在终端进入其子目录。面板从当前目录向上查找最近的清单，同层优先选 `.version-control-workspace` 或 `*.version-control-workspace`，再选 `*.code-workspace`。同类文件优先选与所在目录同名的文件，其余按名称排序。兼容注释和尾逗号，只读取 `folders`，不执行 VS Code 任务。
+
+- 同一个仓库的多个子目录只列一次。无清单时自动使用当前 Git 仓库，普通目录收起源代码管理。
+- 点击仓库切换更改、提交草稿和图表。后台仓库只读取分支和更改数量。执行 Git 命令时只作用于所选仓库。
+- 适用于本机文件夹和本地 worktree。远程 Space 暂不运行 Git 助手。若终端未向 Herdr 报告目录变化，可直接用目标目录创建 Space。
+
+## 源代码管理
+
+| 操作 | 用法 |
+| --- | --- |
+| 暂存与取消暂存 | 悬停文件或分组，点击 `+` 或 `−`。部分暂存的文件会同时出现在两组中。 |
+| 查看改动 | 点击文件，用 VS Code 比较工作树与索引，或索引与 HEAD。冲突文件在 VS Code 打开。 |
+| 放弃更改 | 只对已跟踪文件的未暂存修改提供该操作，确认后从索引恢复。 |
+| 提交 | 输入消息后点「提交」或按 Ctrl+Enter。只提交暂存区，未解决冲突时禁用。 |
+| 同步与分支 | 点击分支切换已有本地分支。更多菜单提供提取、拉取、推送和同步。拉取只允许快进，同步先拉取再推送，使用已有上游。 |
+| 图表 | 查看提交、合并轨道、分支及标签。单击选择提交，可复制完整提交 ID。首批 60 条，按需加载，最多 500 条。 |
+| 文件统计 | 悬停更改组、目录或文件查看增删行及比例条。树形和列表模式可切换。 |
+
+后台只读取本地状态，网络 Git 操作由用户主动触发。对较大的仓库会降低刷新频率。切换分支、推送和丢弃修改等操作都有确认步骤。Herdr 自带的 Changes 面板仍由 Herdr 管理。
+
+## 背景图片
+
+在 Herdr 命令面板搜索 `wallpaper`，选择「选择背景图库」或「背景图片设置」。可在图库中随机切换图片、调整图片不透明度、模糊或关闭背景。每次启动时随机选择一张可用图片，尽量避免与上一次重复。支持 JPG、PNG、BMP、WebP。背景显示在终端区域，侧栏保持深色以便阅读。
+
+初次启用时尝试读取本机 VS Code 的 `backgroundCover.randomImageFolder`、`backgroundCover.opacity` 和 `backgroundCover.blur`。没有现成配置时可直接选择文件夹。图片和选择记录仅保留在本机。安装 Pillow 可启用模糊和预合成，未安装时使用 Herdr 原生透明度。
+
+```powershell
+python -m pip install Pillow
+```
+
+## 更新与恢复
+
+```powershell
+git pull --ff-only
+python scripts/install.py
+```
+
+运行 `python scripts/uninstall.py` 还原原先的同名文件及布局。切回 Herdr 自带布局可直接运行 `herdr-app do layout.switch --name main`。安装器在 Herdr 配置目录的 `.customize-herdr` 中记录安装清单、原文件备份和本机壁纸偏好。遇到手动修改过的已安装模组会停止覆盖，手改布局会先归档。建议在本仓库中维护定制并重新安装。
+
+## 验证与素材
+
+```powershell
+python -B -m unittest discover -s tests
+node --test tests/*.mjs
+herdr-app check mods/vc-source
+herdr-app status
+```
+
+测试使用临时 Git 仓库和临时 Herdr 目录。渲染测试在检测到 Herdr CLI 时运行。JavaScript 测试使用 Node.js 22 或更高版本，运行模组本身不需要 Node.js。
+
+[文件图标](mods/vc-source/icons) 选自 [Material Icon Theme](https://github.com/material-extensions/vscode-material-icon-theme)，保留其 [MIT 许可](mods/vc-source/icons/LICENSE.txt)。安装时从本机 Herdr 派生的布局和模组沿用 Herdr 自身的许可。外观生成器包含用于匹配、调整 Herdr 0.1.21 自带 JavaScript 的代码片段，改动涉及侧栏、标签页、面板标题与主题，详见 [Herdr 的 Apache 2.0 许可](notices/Herdr-Apache-2.0.txt)。
