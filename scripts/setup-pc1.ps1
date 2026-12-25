@@ -3,7 +3,9 @@
 # Windows PC1 only. For a first-time OpenSSH setup with the interactive Herdr account.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)] [ipaddress] $MasterIP
+    [Parameter(Mandatory, ParameterSetName='Auto')] [ValidatePattern('^[a-f0-9]{16}$')] [string] $MasterNode,
+    [Parameter(Mandatory, ParameterSetName='Explicit')] [ipaddress] $MasterIP,
+    [Parameter(Mandatory, ParameterSetName='Status')] [switch] $Check
 )
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:ProgramData 'ssh'
@@ -12,6 +14,50 @@ $authorized = Join-Path $root 'herdr_authorized_keys'
 $public = Join-Path $PSScriptRoot 'pc0.pub'
 $bin = Join-Path $env:SystemRoot 'System32\OpenSSH'
 $rule = 'OpenSSH-Server-In-TCP'
+
+function Get-DflinkSources([int] $Port) {
+    $links = Get-NetTCPConnection -LocalPort $Port -State Established -ErrorAction SilentlyContinue
+    foreach ($link in $links) {
+        $owner = Get-Process -Id $link.OwningProcess -ErrorAction SilentlyContinue
+        if ($owner.ProcessName -ne 'dflink') { continue }
+        $ip = [ipaddress]$link.RemoteAddress
+        if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }
+        $ip.ToString()
+    }
+}
+
+if ($Check) {
+    $service = Get-CimInstance Win32_Service -Filter "Name='sshd'"
+    $listeners = Get-NetTCPConnection -LocalPort 22 -State Listen -ErrorAction SilentlyContinue
+    $firewall = Get-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue
+    $allowed = if ($firewall) { ($firewall | Get-NetFirewallAddressFilter).RemoteAddress }
+    [pscustomobject]@{
+        Service = if ($service) { $service.State } else { 'Not installed' }
+        SshdPid = $service.ProcessId
+        Port22Pids = @($listeners.OwningProcess) -join ', '
+        DflinkSources = @(Get-DflinkSources 24801 | Sort-Object -Unique) -join ', '
+        RuleEnabled = $firewall.Enabled
+        RuleSources = @($allowed) -join ', '
+        Account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        ConfiguredLogin = if (Test-Path -LiteralPath $config) {
+            (Select-String -LiteralPath $config -Pattern '^\s*AllowUsers\s+').Line -join ', '
+        }
+    } | Format-List
+    return
+}
+
+# PC0's route may be a VPN adapter. Use the source as it arrives at PC1.
+if ($MasterNode) {
+    $peer = & dflink.exe slave status --json | Out-String | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or !$peer.master_connected -or $peer.connected_master -ne $MasterNode) {
+        throw 'The paired PC0 is not the active dflink master. Check dflink slave status.'
+    }
+    $sources = @(Get-DflinkSources $peer.control_port | Sort-Object -Unique)
+    if ($sources.Count -ne 1) {
+        throw 'No unique dflink source. Run with -Check and verify the PC0 address before using -MasterIP.'
+    }
+    $MasterIP = [ipaddress]$sources[0]
+}
 if ((Test-Path -LiteralPath $config) -or (Test-Path -LiteralPath $authorized) -or
     (Get-Service -Name sshd -ErrorAction SilentlyContinue | Where-Object Status -ne 'Stopped')) {
     throw 'Existing SSH configuration or active server detected. Nothing changed. Use the manual setup notes.'
@@ -46,9 +92,15 @@ if ((Read-Host 'Compare this fingerprint with PC0. Type YES to install and start
 }
 
 $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0'
+if (!$cap) { throw 'OpenSSH Server Windows feature unavailable. Check with your Windows administrator.' }
 if ($cap.State -ne 'Installed') {
-    $result = Add-WindowsCapability -Online -Name $cap.Name
+    Write-Host 'Installing the Windows OpenSSH Server optional feature...'
+    $result = Add-WindowsCapability -Online -Name $cap.Name -ErrorAction Stop
     if ($result.RestartNeeded) { throw 'Windows needs a restart. Rerun this script afterwards.' }
+}
+if (!(Get-Service -Name sshd -ErrorAction SilentlyContinue) -or
+    !(Test-Path -LiteralPath (Join-Path $bin 'sshd.exe'))) {
+    throw 'OpenSSH Server installation did not create sshd. Check Windows optional features before retrying.'
 }
 if (Test-Path -LiteralPath $config) { throw 'Found an existing sshd_config. Left it unchanged.' }
 if ((Get-Service -Name sshd).Status -ne 'Stopped') { throw 'sshd is already running. Left it unchanged.' }
@@ -81,7 +133,12 @@ New-Item -ItemType File -Path $config -Value (($lines -join [Environment]::NewLi
 & (Join-Path $bin 'sshd.exe') -t -f $config
 if ($LASTEXITCODE -ne 0) { throw 'OpenSSH configuration check failed. Server not started.' }
 Start-Service -Name sshd
+$server = Get-CimInstance Win32_Service -Filter "Name='sshd'"
+if ($server.State -ne 'Running' -or !(Get-NetTCPConnection -LocalPort 22 -State Listen -OwningProcess $server.ProcessId -ErrorAction SilentlyContinue)) {
+    throw 'sshd did not start listening on TCP 22. Check the OpenSSH/Operational event log.'
+}
 Set-Service -Name sshd -StartupType Automatic
+Write-Host "Verified sshd is listening on TCP 22. Firewall source: $MasterIP"
 Write-Host "PC1 account for --user: $account"
 Write-Host 'Compare this PC1 host fingerprint at the PC0 add prompt:'
 & $keygen -lf (Join-Path $root 'ssh_host_ed25519_key.pub')

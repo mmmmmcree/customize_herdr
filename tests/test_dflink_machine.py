@@ -9,7 +9,7 @@ import shlex
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import dflink_machine as machine
@@ -62,6 +62,30 @@ class PeerTests(unittest.TestCase):
                 machine.select_peer([peer(connected_addr=address, last_ip="invalid")], NODE)
 
 
+class GreetingTests(unittest.TestCase):
+    def test_ssh_greeting_can_be_split_and_preceded_by_a_notice(self):
+        stream = Mock()
+        stream.recv.side_effect = [b"Welcome\r\nSS", b"H-2.0-OpenSSH_for_Windows\r\n"]
+        machine.read_greeting(stream)
+        self.assertEqual(stream.recv.call_count, 2)
+        stream.sendall.assert_not_called()
+
+    def test_gateway_response_is_not_mistaken_for_an_authentication_error(self):
+        stream = Mock()
+        stream.recv.side_effect = [b"HTTP/1.1 50", b"2 Bad Gateway\r\n"]
+        with self.assertRaisesRegex(ValueError, "HTTP 502 before SSH"):
+            machine.read_greeting(stream)
+        stream.sendall.assert_not_called()
+
+    def test_eof_and_timeout(self):
+        stream = Mock()
+        stream.recv.return_value = b""
+        with self.assertRaisesRegex(ValueError, "No SSH greeting"):
+            machine.read_greeting(stream)
+        with self.assertRaises(TimeoutError):
+            machine.read_greeting(stream, timeout=0)
+
+
 class TransportTests(unittest.TestCase):
     def setUp(self):
         def use(context):
@@ -76,6 +100,21 @@ class TransportTests(unittest.TestCase):
         use(patch.object(Path, "is_file", return_value=True))
         self.via = ["_via", program("dflink"), program("ssh"), NODE, USER, "2222", KEY, "--", LINE]
         self.add = ["add", "PC1", "--user", USER, "--identity", KEY, "--port", "2222"]
+
+    def test_prepare_uses_the_controller_identity_instead_of_a_vpn_ip(self):
+        self.run.return_value = subprocess.CompletedProcess([], 0, json.dumps({
+            "node_id": OTHER, "peers": [peer()]
+        }).encode())
+        with patch.object(machine, "prepare") as prepare:
+            self.assertEqual(machine.main(["prepare", "PC1"]), 0)
+            prepare.assert_called_once_with(NODE, OTHER)
+
+    def test_doctor_only_checks_the_current_address(self):
+        self.run.return_value = snapshot(peer())
+        with patch.object(machine, "doctor") as check:
+            self.assertEqual(machine.main(["doctor", "PC1"]), 0)
+            check.assert_called_once_with("192.0.2.10", 22)
+        self.call.assert_not_called()
 
     def test_each_connection_resolves_the_same_node_again_without_touching_streams(self):
         self.run.side_effect = [snapshot(peer()), snapshot(peer(connected_addr="192.0.2.88:24801"))]

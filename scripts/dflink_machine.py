@@ -11,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 
 
 HERE = Path(__file__).resolve()
@@ -24,10 +25,14 @@ def program(name):
     return str(Path(path).absolute())
 
 
-def status(exe):
+def snapshot(exe):
     result = subprocess.run([exe, "status", "--json"], check=True, timeout=5,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    return json.loads(result.stdout).get("peers") or []
+    return json.loads(result.stdout)
+
+
+def status(exe):
+    return snapshot(exe).get("peers") or []
 
 
 def select_peer(peers, selector, *, by_id=False):
@@ -56,7 +61,43 @@ def default_key(node):
     return Path.home() / ".ssh" / ("herdr-dflink-" + node)
 
 
-def prepare(node, address):
+def read_greeting(stream, timeout=8):
+    """Identify an SSH greeting or an HTTP gateway error without trying any credentials."""
+    end = time.monotonic() + timeout
+    pending = b""
+    while len(pending) < 8192:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Timed out waiting for an SSH greeting.")
+        stream.settimeout(remaining)
+        chunk = stream.recv(1024)
+        if not chunk:
+            break
+        pending += chunk
+        for line in pending.splitlines():
+            http = re.match(rb"HTTP/[0-9.]+ (\d{3})", line)
+            if http:
+                code = http[1].decode("ascii")
+                raise ValueError(f"HTTP {code} before SSH authentication. Check PC1 sshd, "
+                                 "the firewall source address seen on PC1 and the network gateway.")
+            if line.startswith((b"SSH-2.0-", b"SSH-1.99-")):
+                return
+    raise ValueError("No SSH greeting. Check the SSH listener on PC1 and the network path.")
+
+
+def doctor(ip, port):
+    if not 1 <= port <= 65535:
+        raise ValueError("Invalid port.")
+    with socket.create_connection((ip, port), timeout=8) as stream:
+        print(f"PC0 local source {stream.getsockname()[0]} -> peer {ip} port {port}. "
+              "PC1 may see a different source through a VPN or NAT.", flush=True)
+        read_greeting(stream)
+    print("SSH greeting received. Host key and user authentication have not been checked.")
+
+
+def prepare(node, master):
+    if not NODE.fullmatch(master or ""):
+        raise ValueError("Missing dflink master node ID.")
     key = default_key(node)
     public = key.with_suffix(".pub")
     key.parent.mkdir(mode=0o700, exist_ok=True)
@@ -71,17 +112,13 @@ def prepare(node, address):
     fields = public.read_text(encoding="ascii").split()
     if len(fields) < 2 or fields[0] != "ssh-ed25519" or not re.fullmatch(r"[A-Za-z0-9+/]{68}", fields[1]):
         raise ValueError("Expected an OpenSSH Ed25519 public key.")
-    family = socket.AF_INET6 if ":" in address else socket.AF_INET
-    with socket.socket(family, socket.SOCK_DGRAM) as route:
-        route.connect((address, 22))  # Local route selection only. Sends no data.
-        source = route.getsockname()[0]
     bundle = HERE.parents[1] / "local" / ("herdr-ssh-" + node)
     bundle.mkdir(parents=True, exist_ok=True)
     (bundle / "pc0.pub").write_text(" ".join(fields[:2]) + "\n", encoding="ascii")
     shutil.copyfile(HERE.with_name("setup-pc1.ps1"), bundle / "setup-pc1.ps1")
     subprocess.run([program("ssh-keygen"), "-lf", str(bundle / "pc0.pub")], check=True)
     print(f"Copy ONLY pc0.pub and setup-pc1.ps1 from {bundle} to the peer.")
-    print(f"PC1 admin PowerShell: .\\setup-pc1.ps1 -MasterIP {source}")
+    print(f"PC1 admin PowerShell: .\\setup-pc1.ps1 -MasterNode {master}")
     print("If you chose a key passphrase, load the key into ssh-agent on PC0:")
     print(f'ssh-add.exe "{key}"')
 
@@ -109,6 +146,9 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("status", help="Show paired peers without attempting SSH")
     commands.add_parser("prepare", help="Prepare a dedicated key and PC1 setup files").add_argument("peer")
+    check = commands.add_parser("doctor", help="Check only the selected peer's SSH greeting")
+    check.add_argument("peer")
+    check.add_argument("--port", default=22, type=int)
     add = commands.add_parser("add", help="Verify SSH, then register a persistent hc machine")
     add.add_argument("peer")
     add.add_argument("--name", default="slave")
@@ -126,7 +166,8 @@ def main(argv=None):
         return subprocess.call([*command, args.line])
 
     dflink = program("dflink")
-    peers = status(dflink)
+    current = snapshot(dflink)
+    peers = current.get("peers") or []
     if args.action == "status":
         for peer in peers:
             try:
@@ -139,7 +180,10 @@ def main(argv=None):
         return 0
     node, ip = select_peer(peers, args.peer)
     if args.action == "prepare":
-        prepare(node, ip)
+        prepare(node, current.get("node_id"))
+        return 0
+    if args.action == "doctor":
+        doctor(ip, args.port)
         return 0
 
     if (not 1 <= args.port <= 65535 or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", args.name)
@@ -161,6 +205,13 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 255:
+            print("SSH failed before Herdr registration. Run the doctor command for this peer. "
+                  "If SSH already worked once, verify the key is loaded in ssh-agent.", file=sys.stderr)
+        else:
+            print(f"Command failed with exit code {error.returncode}.", file=sys.stderr)
+        sys.exit(1)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         print(f"dflink: {error}", file=sys.stderr)
         sys.exit(1)

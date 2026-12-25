@@ -22,13 +22,11 @@ Start-Service -Name ssh-agent
 
 ## 2. 在 PC1 初始化 OpenSSH
 
-仅在允许开启远程登录的电脑上执行。已有 SSH 服务或配置请看下文「已有 SSH」。PC1 先用平时的账户启动 Herdr 并保持打开。用**同一账户**的管理员 PowerShell 进入那两个文件所在目录，执行 PC0 打印的命令。例如 PC0 在局域网的地址为 `192.0.2.10` 时使用以下形式。
+仅在允许开启远程登录的电脑上执行。已有 SSH 服务或配置请看下文「已有 SSH」。PC1 先用平时的账户启动 Herdr 并保持打开。用**同一账户**的管理员 PowerShell 进入那两个文件所在目录，执行 PC0 打印的命令。脚本会用 `-MasterNode` 核对当前 dflink 主机身份，并在 PC1 读取已建立连接的来源地址。VPN 或 NAT 环境下，PC0 本机显示的网卡地址可能与此不同。
 
-```powershell
-.\setup-pc1.ps1 -MasterIP 192.0.2.10
-```
+如果 PC1 无法调用 dflink 命令，可运行 `.\setup-pc1.ps1 -Check`。在确认 `DflinkSources` 中唯一的地址确实属于 PC0 后，使用 `.\setup-pc1.ps1 -MasterIP 192.0.2.10`，示例地址请替换成 PC1 看到的实际来源地址。
 
-这里填写 **PC0** 在 PC1 看来的来源地址。核对两边显示的 PC0 公钥指纹一致后，输入 `YES`。脚本会安装 Windows OpenSSH Server，限定内置 SSH 防火墙规则仅允许 PC0 地址访问 TCP 22，启用当前 Windows 账户的专用公钥登录，关闭密码登录及转发，校验配置并设置服务自动启动。已有配置或正在运行的服务会让脚本停止。若 Windows 要求重启，按提示重启后再继续。
+核对两边显示的 PC0 公钥指纹一致后，输入 `YES`。脚本会安装 Windows OpenSSH Server，限定内置 SSH 防火墙规则仅允许 PC0 地址访问 TCP 22，启用当前 Windows 账户的专用公钥登录，关闭密码登录及转发，校验配置并设置服务自动启动。已有配置或正在运行的服务会让脚本停止。若 Windows 要求重启，按提示重启后再继续。
 
 保留最后显示的 **PC1 账户名和 SSH 主机指纹**。PC1 不需要 Python。若使用单独的管理员账户提权、Microsoft Entra 账户或受组织管控的 SSH 配置，请由本机管理员配置支持的登录方式。
 
@@ -46,6 +44,12 @@ hc.exe machine ls
 ```powershell
 herdr-app do space.new --machine slave --name "PC1"
 ```
+
+## 连接未成功时
+
+1. 在 PC0 运行 `python scripts/dflink_machine.py doctor studio-pc`。这个检查只读取目标端口的协议问候信息，不使用密码或密钥。看到 `HTTP 502` 表示在 SSH 身份认证之前收到了 HTTP 网关错误，此时还无法判断用户名或密钥是否有效。
+2. 在 PC1 管理员 PowerShell 中运行 `.\setup-pc1.ps1 -Check`。确认服务状态为 `Running`、`Port22Pids` 包含 `SshdPid`、`RuleEnabled` 为真，并核对 `RuleSources` 与 PC0 实际来源地址。若显示 `Not installed`，需要先完成第 2 步。安装功能报错时保留首条错误码，检查 Windows 可选功能或联系管理员。
+3. 如果 SSH 已监听且地址正确，仍收到网关错误，请向网络管理员确认这两台电脑间是否允许 SSH。出现主机指纹确认后，再核对 `--user` 是否与初始化脚本输出的账户一致。
 
 ## 换 IP、断线和移除
 
