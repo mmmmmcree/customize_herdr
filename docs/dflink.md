@@ -1,65 +1,113 @@
 # Herdr 通过 dflink 查找远程电脑
 
-PC0 是键鼠主机，PC1 是从机。两台 Windows 电脑都要能运行 Herdr，且已在同一个 dflink 配对中。示例中的 `studio-pc` 用 PC1 的 dflink 名称或节点 ID 替换。只需在 PC0 保留这个仓库和 Python。普通主题安装不执行以下步骤。
+主控端（PC0）与远程从机（**Windows / Linux / macOS**）都需要能运行 Herdr（`herdr-core` / `hc`），且已通过独立安装的 [dflink](https://github.com/mmmmmcree/dflink) CLI 完成配对。示例中的 `<peer>` 用从机的 dflink 名称或节点 ID 替换。只需在主控端保留本仓库和 Python 3.10+。普通主题安装不会开通远程登录。
 
-## 1. 在 PC0 准备两个文件
+## 1. 在主控端准备专用密钥与引导脚本
 
-在仓库目录打开 PowerShell，确认 PC1 显示为 `connected`。
+在仓库目录打开终端，确认目标设备显示为 `connected`：
 
 ```powershell
 python scripts/dflink_machine.py status
-python scripts/dflink_machine.py prepare studio-pc
+python scripts/dflink_machine.py prepare <peer>
 ```
 
-准备命令在 PC0 的 `~/.ssh/` 下创建或复用一把专用 Ed25519 密钥，并显示公钥指纹、输出目录和 PC1 命令。只把输出目录中的 `setup-pc1.ps1` 与 `pc0.pub` 复制到 PC1 的同一个文件夹，可用 dflink 传文件。**私钥留在 PC0。**
+`prepare` 会在主控端的 `~/.ssh/` 下创建或复用专用 Ed25519 密钥（`herdr-dflink-<node_id>`），只把 `pc0.pub` 与对应平台的引导脚本导出到 `local/herdr-ssh-<node_id>/`（Windows 复制 `setup-pc1.ps1`，Linux / macOS 复制 `setup-unix.sh`；**私钥留在主控端**），并直接打印可用的 `dflink cp` 传输命令。
 
-建议给密钥设置口令。Windows 后台重连需要免交互认证，设置了口令时，请先在 PC0 管理员 PowerShell 启用 SSH Agent，再回普通终端运行准备命令末尾显示的 `ssh-add.exe` 命令。已有可用 Agent 可跳过启用步骤。
+若为私钥设置了口令，后台无交互重连需提前加载到 `ssh-agent`：
+
+- **Windows**：先在管理员 PowerShell 启用 `ssh-agent`，再按 `prepare` 输出运行 `ssh-add.exe`：
+  ```powershell
+  Set-Service -Name ssh-agent -StartupType Automatic
+  Start-Service -Name ssh-agent
+  ```
+- **macOS**：`ssh-add --apple-use-keychain ~/.ssh/herdr-dflink-<node_id>`
+- **Linux**：`ssh-add ~/.ssh/herdr-dflink-<node_id>`
+
+（如留空口令，可跳过加载步骤。）
+
+## 2. 在从机初始化 OpenSSH
+
+仅在允许开启远程登录的电脑上执行。已有自定义 SSH 配置请看文末「已有 SSH」。
+
+### 2A. Windows 从机
+
+先用平时的账户启动 Herdr 并保持打开。再用**同一账户**的管理员 PowerShell 进入 `pc0.pub` 与 `setup-pc1.ps1` 所在目录，执行 `prepare` 打印的命令：
 
 ```powershell
-Set-Service -Name ssh-agent -StartupType Automatic
-Start-Service -Name ssh-agent
+.\setup-pc1.ps1 -MasterNode <master_node_id>
 ```
 
-## 2. 在 PC1 初始化 OpenSSH
+若从机无法调用 `dflink`，先运行 `.\setup-pc1.ps1 -Check` 核对 `DflinkSources` 中唯一的来源地址，再改用 `.\setup-pc1.ps1 -MasterIP <实际来源地址>`。核对两边公钥指纹一致后输入 `YES`。保留结尾输出的 **账户名** 和 **Ed25519 主机指纹**。
 
-仅在允许开启远程登录的电脑上执行。已有 SSH 服务或配置请看下文「已有 SSH」。PC1 先用平时的账户启动 Herdr 并保持打开。用**同一账户**的管理员 PowerShell 进入那两个文件所在目录，执行 PC0 打印的命令。脚本会用 `-MasterNode` 核对当前 dflink 主机身份，并在 PC1 读取已建立连接的来源地址。VPN 或 NAT 环境下，PC0 本机显示的网卡地址可能与此不同。
+### 2B. Linux 从机
 
-如果 PC1 无法调用 dflink 命令，可运行 `.\setup-pc1.ps1 -Check`。在确认 `DflinkSources` 中唯一的地址确实属于 PC0 后，使用 `.\setup-pc1.ps1 -MasterIP 192.0.2.10`，示例地址请替换成 PC1 看到的实际来源地址。
+若尚未安装 OpenSSH Server，先按发行版安装（例如 Ubuntu / Debian）：
 
-核对两边显示的 PC0 公钥指纹一致后，输入 `YES`。脚本会安装 Windows OpenSSH Server，限定内置 SSH 防火墙规则仅允许 PC0 地址访问 TCP 22，启用当前 Windows 账户的专用公钥登录，关闭密码登录及转发，校验配置并设置服务自动启动。已有配置或正在运行的服务会让脚本停止。若 Windows 要求重启，按提示重启后再继续。
+```bash
+sudo apt update && sudo apt install -y openssh-server
+```
 
-保留最后显示的 **PC1 账户名和 SSH 主机指纹**。PC1 不需要 Python。若使用单独的管理员账户提权、Microsoft Entra 账户或受组织管控的 SSH 配置，请由本机管理员配置支持的登录方式。
+然后在 `pc0.pub` 与 `setup-unix.sh` 所在目录以普通桌面用户运行（脚本内部会在需要时调用 `sudo`，**不要直接用 `root` 运行**）：
 
-## 3. 回 PC0 注册一次
+```bash
+bash setup-unix.sh --master-node <master_node_id>
+```
 
-用上一步显示的 PC1 账户替换 `devuser`。首次连接时，核对 SSH 提示的 PC1 指纹与 PC1 屏幕上的主机指纹相同再确认。检查失败则不会添加机器。
+脚本会核对公钥指纹并询问 `YES`，自动完成：
+1. 启用并启动 `ssh` / `sshd`（缺失主机密钥时执行 `ssh-keygen -A`）；
+2. 开启 `loginctl enable-linger -- "$USER"`（防止注销桌面后 Herdr 终端被结束）；
+3. 写入 `~/.ssh/authorized_keys`（默认附带 `no-agent-forwarding,no-port-forwarding,no-X11-forwarding` 限制，权限 `700`/`600`，重复执行幂等）；
+4. 检查 `herdr-core`（加 `--install-herdr` 可在缺失时自动安装），并输出 **账户名**、**Ed25519 主机指纹** 与可直接复制回主控端执行的 `add` 命令。
+
+### 2C. macOS 从机
+
+1. 打开 **系统设置 → 通用 → 共享 → 远程登录（Remote Login）**，允许当前用户通过 SSH 登录。
+2. 若希望锁屏或无人操作时保持可达，在电源/节能设置中关闭休眠或按需配置 `caffeinate`。
+3. 在 `pc0.pub` 与 `setup-unix.sh` 所在目录运行（以普通用户执行）：
+   ```bash
+   bash setup-unix.sh --master-node <master_node_id>
+   ```
+4. 记录结尾输出的 **账户名** 与 **Ed25519 主机指纹**。
+
+> macOS 说明：如果通过桌面版 Herdr 安装 `herdr-core`，后台终端的隐私权限（辅助功能、输入监控、目录访问等）属于 `Herdr Core.app` 而非 `Herdr.app`。`dflink_machine.py` 与 `setup-unix.sh` 会自动探测 `~/.local/bin`、`/opt/homebrew/bin` 与 `/usr/local/bin`。
+
+## 3. 回主控端验证并注册到 Herdr
+
+推荐直接传入从机上看到的 `--host-fingerprint`（避免部分终端/ConPTY 下交互提示读取 EOF，且脚本直接用 `ssh` 探测主机密钥，绕开 Windows 自带 OpenSSH 9.5 `ssh-keyscan` 与新版 OpenSSH 10+ 的 KEX 兼容问题）：
 
 ```powershell
-python scripts/dflink_machine.py add studio-pc --user 'devuser' --name slave
-hc.exe machine ls
+python scripts/dflink_machine.py add <peer> --user '<account>' --name slave --host-fingerprint 'SHA256:<从机显示的指纹>'
 ```
 
-成功后，从 Herdr 的机器列表选择 `slave` 并打开 PC1 的目录。也可以显式创建一个远程 Space。
+也可以省略 `--host-fingerprint`，在交互终端中核对脚本打印的指纹并输入 `yes`。若对端尚未安装 `herdr-core`（或版本过旧），可追加 `--install` 让 Herdr 自动安装/升级。
+
+验证连接并创建远程 Space：
 
 ```powershell
-herdr-app do space.new --machine slave --name "PC1"
+hc machine ls
+hc exec --on slave "uname -a"
+herdr-app do space.new --machine slave --name "Remote"
 ```
+
+（Windows 下若 `hc` 未加入 `PATH`，可写 `hc.exe`。）
 
 ## 连接未成功时
 
-1. 在 PC0 运行 `python scripts/dflink_machine.py doctor studio-pc`。这个检查只读取目标端口的协议问候信息，不使用密码或密钥。看到 `HTTP 502` 表示在 SSH 身份认证之前收到了 HTTP 网关错误，此时还无法判断用户名或密钥是否有效。
-2. 在 PC1 管理员 PowerShell 中运行 `.\setup-pc1.ps1 -Check`。确认服务状态为 `Running`、`Port22Pids` 包含 `SshdPid`、`RuleEnabled` 为真，并核对 `RuleSources` 与 PC0 实际来源地址。若显示 `Not installed`，需要先完成第 2 步。安装功能报错时保留首条错误码，检查 Windows 可选功能或联系管理员。
-3. 如果 SSH 已监听且地址正确，仍收到网关错误，请向网络管理员确认这两台电脑间是否允许 SSH。出现主机指纹确认后，再核对 `--user` 是否与初始化脚本输出的账户一致。
+1. 在主控端运行 `python scripts/dflink_machine.py doctor <peer>`。此检查只读取 SSH 协议问候信息，不使用密码或密钥；看到 `HTTP 502` 表示被网关在认证前拦截。
+2. 在从机执行只读诊断：
+   - Windows：`.\setup-pc1.ps1 -Check`
+   - Linux / macOS：`bash setup-unix.sh --check`
+   重点核对 SSH 服务/监听端口、Ed25519 主机指纹、`~/.ssh` 权限、`$HOME` 是否被设成组/其他人可写（`StrictModes` 会拒绝公钥）、Linux `SystemdLinger` 以及 `HerdrCore` 是否存在。
+3. 若出现 `Permission denied (publickey)`：确认 `--user` 与从机 `whoami` 一致、公钥已写入 `~/.ssh/authorized_keys`、若私钥有口令则已加载到 `ssh-agent`。
+4. 若提示主机指纹不匹配：脚本不会覆盖已有 `~/.ssh/known_hosts` 记录，请先在从机重新核对 `/etc/ssh/ssh_host_ed25519_key.pub` 并查明原因。
 
 ## 换 IP、断线和移除
 
-- [Herdr 的机器连接](https://github.com/herdrdev/herdr-core/blob/v0.1.23/docs/machines.md)使用 `hc machine add --via`。每次连接时，脚本都用 `dflink status --json` 查找首次绑定的节点 ID，只使用已连接设备的地址。重连仍由 Herdr 管理。地址变化会中断原有 SSH 连接，恢复需要等待 dflink 重新发现设备及 Herdr 重试。
-- [OpenSSH HostKeyAlias](https://man.openbsd.org/ssh_config#HostKeyAlias) 将主机密钥绑定到稳定的设备标识。不能用同名设备代替掉线节点。主机指纹改变时先查明原因，切勿跳过校验。dflink 的键鼠连接本身不能代替 SSH，也不负责转发 SSH 数据。
-- PC1 换 IP 无需改配置。**PC0 换 IP** 时需在 PC1 管理员 PowerShell 中用 `Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -RemoteAddress 新的PC0地址` 更新来源限制。跨网段、VPN 或组织防火墙仍可能限制 SSH。
-- 可以用 `hc.exe machine login slave` 触发重连。若出现 `needs_login`，检查密钥是否已加载。若 PC1 登录时找不到核心，确认所用账户在桌面启动过 Herdr。远程 Space 暂不运行本仓库的本地 Git 助手。
-- 注册记录包含本机脚本和程序的绝对路径。移动仓库、Python 路径变化或重新配对后，先用 `hc.exe machine rm slave` 移除旧记录，再重新注册。移除记录不会终止远程程序，也不会关闭 SSH。
-- 若 PC1 仅为此功能开启 SSH，需要停用时，可在 PC1 管理员 PowerShell 执行 `Stop-Service -Name sshd` 和 `Set-Service -Name sshd -StartupType Disabled`。该操作会断开其他 SSH 客户端，请先确认没有其他用途。
+- `dflink_machine.py` 通过 `hc machine add --via` 每次重连都调用 `dflink status --json` 查询绑定的节点 ID，只使用当前已连接节点的 IP，并用 `HostKeyAlias=herdr-dflink-<node_id>` 固定主机密钥，换 IP 不会触发 `known_hosts` 冲突，也不会被同名设备冒充。
+- 从机换 IP 无需改配置。**Windows 从机**在主控端换 IP 时，需在从机管理员 PowerShell 更新防火墙规则：`Set-NetFirewallRule -Name OpenSSH-Server-In-TCP -RemoteAddress <新主控端IP>`。
+- 出现 `needs_login` 时可先排查网络/密钥，再执行 `hc machine login slave`。远程 Space 暂不运行本仓库的本地 Git 助手。
+- 移动本仓库、更换 Python 路径或重新配对 `dflink` 后，先执行 `hc machine rm slave`，再重新运行 `add`。移除记录不会终止远程程序或关闭 SSH。
 
 ## 已有 SSH
 
-已有服务器时保留原配置，确认允许密钥登录并支持 Ed25519 主机密钥。已有能免交互登录的密钥时跳过准备和初始化，用 `add` 的 `--identity` 指定本机私钥路径，必要时用 `--port` 指定 SSH 端口。需要手动配置公钥时，参考微软的 [OpenSSH 安装说明](https://learn.microsoft.com/windows-server/administration/openssh/openssh_install_firstuse)、[Windows 公钥配置](https://learn.microsoft.com/windows-server/administration/openssh/openssh_keymanagement)和[服务端配置](https://learn.microsoft.com/windows-server/administration/openssh/openssh-server-configuration)。
+已有 SSH 服务器时保留原配置，确认开启公钥登录并启用 Ed25519 主机密钥。已有可免交互登录的私钥时可跳过 `prepare` 与引导脚本，在 `add` 中传入 `--identity <私钥路径>`，必要时传入 `--port <端口>` 与 `--host-fingerprint <SHA256:...>`。Windows 手动配置可参考微软的 [OpenSSH 安装说明](https://learn.microsoft.com/windows-server/administration/openssh/openssh_install_firstuse)、[Windows 公钥配置](https://learn.microsoft.com/windows-server/administration/openssh/openssh_keymanagement)和[服务端配置](https://learn.microsoft.com/windows-server/administration/openssh/openssh-server-configuration)。

@@ -8,6 +8,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,6 +21,10 @@ OTHER = "fedcba9876543210"
 USER = "Test User"
 KEY = str(Path("test keys/identity file").absolute())
 LINE = '-c "printf \'%s\' \\"$HOME\\"" && echo %PATH% | more'
+FP = "SHA256:" + "A" * 43
+OTHER_FP = "SHA256:" + "B" * 43
+PUB_LINE = "ssh-ed25519 " + "A" * 68
+HOST_LINE = f"herdr-dflink-{NODE} ssh-ed25519 " + "C" * 68
 
 
 def program(name):
@@ -27,8 +32,9 @@ def program(name):
 
 
 def peer(**changes):
-    return dict({"name": "PC1", "node_id": NODE, "enabled": True, "state": "connected",
-                 "connected_addr": "192.0.2.10:24801", "last_ip": "192.0.2.9"}, **changes)
+    return dict({"name": "PC1", "node_id": NODE, "os": "linux", "enabled": True,
+                 "state": "connected", "connected_addr": "192.0.2.10:24801",
+                 "last_ip": "192.0.2.9"}, **changes)
 
 
 def snapshot(*peers):
@@ -61,6 +67,13 @@ class PeerTests(unittest.TestCase):
             with self.subTest(address=address), self.assertRaises(ValueError):
                 machine.select_peer([peer(connected_addr=address, last_ip="invalid")], NODE)
 
+    def test_normalize_fingerprint(self):
+        self.assertEqual(machine.normalize_fingerprint(f"  {FP}\n"), FP)
+        self.assertEqual(machine.normalize_fingerprint(FP + "="), FP + "=")
+        for bad in ("", "MD5:aa:bb", "SHA256:short", "SHA256:" + "A" * 43 + " extra"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                machine.normalize_fingerprint(bad)
+
 
 class GreetingTests(unittest.TestCase):
     def test_ssh_greeting_can_be_split_and_preceded_by_a_notice(self):
@@ -86,6 +99,130 @@ class GreetingTests(unittest.TestCase):
             machine.read_greeting(stream, timeout=0)
 
 
+class HostKeyTests(unittest.TestCase):
+    def test_probe_host_key_uses_ssh_not_keyscan(self):
+        alias = machine.host_key_alias(NODE)
+
+        def fake_run(cmd, **kwargs):
+            self.assertEqual(cmd[0], program("ssh"))
+            for opt in (
+                "HostKeyAlgorithms=ssh-ed25519",
+                "HostKeyAlias=" + alias,
+                "GlobalKnownHostsFile=none",
+                "StrictHostKeyChecking=accept-new",
+                "PreferredAuthentications=none",
+                "BatchMode=yes",
+            ):
+                self.assertIn(opt, cmd)
+            self.assertEqual(kwargs["stdin"], subprocess.DEVNULL)
+            kh_opt = next(c for c in cmd if c.startswith("UserKnownHostsFile="))
+            Path(kh_opt.split("=", 1)[1]).write_bytes((HOST_LINE + "\n").encode("utf-8"))
+            return subprocess.CompletedProcess(cmd, 255, b"", b"Permission denied")
+
+        with patch.object(machine.subprocess, "run", side_effect=fake_run), \
+             patch.object(machine, "fingerprint_of_file", return_value=FP):
+            line, fp = machine.probe_host_key(program("ssh"), program("ssh-keygen"),
+                                              alias, "192.0.2.10", 22)
+        self.assertEqual(line, HOST_LINE)
+        self.assertEqual(fp, FP)
+
+    def test_ensure_host_key_pins_on_matching_fingerprint_and_rejects_mismatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            kh = Path(td) / "known_hosts"
+            with patch.object(machine, "probe_host_key", return_value=(HOST_LINE, FP)):
+                with self.assertRaisesRegex(ValueError, "fingerprint mismatch"):
+                    machine.ensure_host_key(program("ssh"), program("ssh-keygen"),
+                                            NODE, "192.0.2.10", 22,
+                                            expected_fingerprint=OTHER_FP, known_hosts=kh)
+                self.assertFalse(kh.exists())
+
+                got = machine.ensure_host_key(program("ssh"), program("ssh-keygen"),
+                                              NODE, "192.0.2.10", 22,
+                                              expected_fingerprint=FP, known_hosts=kh)
+            self.assertEqual(got, FP)
+            self.assertEqual(kh.read_bytes(), (HOST_LINE + "\n").encode("utf-8"))
+
+    def test_ensure_host_key_interactive_and_non_interactive_guards(self):
+        with tempfile.TemporaryDirectory() as td:
+            kh = Path(td) / "known_hosts"
+            with patch.object(machine, "probe_host_key", return_value=(HOST_LINE, FP)):
+                with self.assertRaisesRegex(ValueError, "--host-fingerprint " + FP):
+                    machine.ensure_host_key(program("ssh"), program("ssh-keygen"),
+                                            NODE, "192.0.2.10", 22,
+                                            known_hosts=kh, is_tty=False)
+                for ans in ("", "y", "no", "YES"):
+                    with self.subTest(ans=ans), self.assertRaisesRegex(ValueError, "declined"):
+                        machine.ensure_host_key(program("ssh"), program("ssh-keygen"),
+                                                NODE, "192.0.2.10", 22,
+                                                known_hosts=kh, is_tty=True,
+                                                prompt=lambda _: ans)
+                self.assertFalse(kh.exists())
+
+                got = machine.ensure_host_key(program("ssh"), program("ssh-keygen"),
+                                              NODE, "192.0.2.10", 22,
+                                              known_hosts=kh, is_tty=True,
+                                              prompt=lambda _: "yes")
+            self.assertEqual(got, FP)
+            self.assertTrue(kh.is_file())
+
+    def test_ensure_host_key_never_overwrites_existing_pin(self):
+        with tempfile.TemporaryDirectory() as td:
+            kh = Path(td) / "known_hosts"
+            kh.write_bytes((HOST_LINE + "\n").encode("utf-8"))
+            with patch.object(machine, "existing_host_key", return_value=HOST_LINE), \
+                 patch.object(machine, "fingerprint_of_line", return_value=FP), \
+                 patch.object(machine, "probe_host_key") as probe:
+                self.assertEqual(
+                    machine.ensure_host_key(program("ssh"), program("ssh-keygen"),
+                                            NODE, "192.0.2.10", 22,
+                                            expected_fingerprint=FP, known_hosts=kh),
+                    FP,
+                )
+                with self.assertRaisesRegex(ValueError, "NOT overwritten"):
+                    machine.ensure_host_key(program("ssh"), program("ssh-keygen"),
+                                            NODE, "192.0.2.10", 22,
+                                            expected_fingerprint=OTHER_FP, known_hosts=kh)
+            probe.assert_not_called()
+            self.assertEqual(kh.read_bytes(), (HOST_LINE + "\n").encode("utf-8"))
+
+
+class PrepareTests(unittest.TestCase):
+    def test_prepare_selects_platform_bundle_and_keeps_lf(self):
+        cases = [
+            ("windows", {"pc0.pub", "setup-pc1.ps1"}),
+            ("linux", {"pc0.pub", "setup-unix.sh"}),
+            ("darwin", {"pc0.pub", "setup-unix.sh"}),
+            ("", {"pc0.pub", "setup-pc1.ps1", "setup-unix.sh"}),
+        ]
+        for target_os, expected in cases:
+            with self.subTest(target_os=target_os), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                fake_here = root / "scripts" / "dflink_machine.py"
+                fake_here.parent.mkdir(parents=True)
+                fake_here.write_text("", encoding="utf-8")
+                (fake_here.parent / "setup-pc1.ps1").write_text("# win\n", encoding="utf-8")
+                (fake_here.parent / "setup-unix.sh").write_bytes(b"#!/usr/bin/env bash\r\necho hi\r\n")
+                fake_home = root / "home"
+                key = fake_home / ".ssh" / ("herdr-dflink-" + NODE)
+                key.parent.mkdir(parents=True)
+                key.write_text("PRIVATE\n", encoding="ascii")
+                key.with_suffix(".pub").write_text(PUB_LINE + " comment\n", encoding="ascii")
+                out = io.StringIO()
+                with patch.object(machine, "HERE", fake_here), \
+                     patch.object(machine, "default_key", return_value=key), \
+                     patch.object(machine, "program", side_effect=program), \
+                     patch.object(machine.subprocess, "run"), \
+                     redirect_stdout(out):
+                    machine.prepare(NODE, OTHER, target_os=target_os, peer_name="box")
+                bundle = root / "local" / ("herdr-ssh-" + NODE)
+                self.assertEqual({p.name for p in bundle.iterdir()}, expected)
+                self.assertEqual((bundle / "pc0.pub").read_text(encoding="ascii"), PUB_LINE + "\n")
+                if "setup-unix.sh" in expected:
+                    self.assertNotIn(b"\r", (bundle / "setup-unix.sh").read_bytes())
+                if target_os == "darwin":
+                    self.assertIn("Remote Login", out.getvalue())
+
+
 class TransportTests(unittest.TestCase):
     def setUp(self):
         def use(context):
@@ -101,13 +238,18 @@ class TransportTests(unittest.TestCase):
         self.via = ["_via", program("dflink"), program("ssh"), NODE, USER, "2222", KEY, "--", LINE]
         self.add = ["add", "PC1", "--user", USER, "--identity", KEY, "--port", "2222"]
 
-    def test_prepare_uses_the_controller_identity_instead_of_a_vpn_ip(self):
+    def test_status_includes_peer_os(self):
+        self.run.return_value = snapshot(peer(os="darwin"))
+        self.assertEqual(machine.main(["status"]), 0)
+        self.assertEqual(self.out.getvalue().strip(), f"PC1 {NODE} darwin connected 192.0.2.10")
+
+    def test_prepare_uses_the_controller_identity_and_peer_os(self):
         self.run.return_value = subprocess.CompletedProcess([], 0, json.dumps({
-            "node_id": OTHER, "peers": [peer()]
+            "node_id": OTHER, "peers": [peer(os="darwin", name="mac-mini")]
         }).encode())
         with patch.object(machine, "prepare") as prepare:
-            self.assertEqual(machine.main(["prepare", "PC1"]), 0)
-            prepare.assert_called_once_with(NODE, OTHER)
+            self.assertEqual(machine.main(["prepare", "mac-mini"]), 0)
+            prepare.assert_called_once_with(NODE, OTHER, target_os="darwin", peer_name="mac-mini")
 
     def test_doctor_only_checks_the_current_address(self):
         self.run.return_value = snapshot(peer())
@@ -145,31 +287,50 @@ class TransportTests(unittest.TestCase):
         self.call.assert_not_called()
         self.assertEqual(self.out.getvalue(), "")
 
-    def test_add_pins_identity_not_address_and_requires_both_preflights(self):
-        self.run.side_effect = [snapshot(peer()), None, None]
-        self.assertEqual(machine.main(self.add), 0)
-        status, interactive, batch = self.run.call_args_list
+    def test_add_pins_identity_runs_unattended_preflight_and_supports_install(self):
+        self.run.side_effect = [snapshot(peer()), None]
+        with patch.object(machine, "ensure_host_key", return_value=FP) as ensure:
+            self.assertEqual(machine.main([*self.add, "--host-fingerprint", FP, "--install"]), 0)
+        ensure.assert_called_once_with(program("ssh"), program("ssh-keygen"),
+                                       NODE, "192.0.2.10", 2222, expected_fingerprint=FP)
+        status, batch = self.run.call_args_list
         self.assertEqual(status.args[0][0], program("dflink"))
-        self.assertIn("StrictHostKeyChecking=ask", interactive.args[0])
         self.assertIn("StrictHostKeyChecking=yes", batch.args[0])
         self.assertIn("BatchMode=yes", batch.args[0])
+        self.assertIn("HostKeyAlias=herdr-dflink-" + NODE, batch.args[0])
         self.assertEqual(batch.kwargs["stdin"], subprocess.DEVNULL)
-        for step in (interactive, batch):
-            self.assertIn("HostKeyAlias=herdr-dflink-" + NODE, step.args[0])
-            self.assertTrue(step.kwargs["check"])
+        self.assertTrue(batch.kwargs["check"])
         argv = [sys.executable, "-I", str(machine.HERE), *self.via[:-1]]
         transport = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
         self.assertNotIn("192.0.2.", transport)
         self.call.assert_called_once_with([program("hc"), "machine", "add", "--name", "slave",
-                                           "--via", transport])
+                                           "--install", "--via", transport])
 
     def test_failure_never_registers_machine(self):
         failed = subprocess.CalledProcessError(1, "mock")
-        for steps in ([failed], [snapshot(peer()), failed], [snapshot(peer()), None, failed]):
-            self.run.side_effect = steps
-            with self.subTest(failure_at=len(steps)), self.assertRaises(subprocess.CalledProcessError):
+        self.run.side_effect = [failed]
+        with self.assertRaises(subprocess.CalledProcessError):
+            machine.main(self.add)
+        self.call.assert_not_called()
+
+        self.run.side_effect = [snapshot(peer())]
+        with patch.object(machine, "ensure_host_key", side_effect=ValueError("bad fp")):
+            with self.assertRaises(ValueError):
                 machine.main(self.add)
-            self.call.assert_not_called()
+        self.call.assert_not_called()
+
+        self.run.side_effect = [snapshot(peer()), failed]
+        with patch.object(machine, "ensure_host_key", return_value=FP):
+            with self.assertRaises(subprocess.CalledProcessError):
+                machine.main(self.add)
+        self.call.assert_not_called()
+
+    def test_via_command_quotes_windows_and_unix(self):
+        argv = [sys.executable, "-I", str(machine.HERE), *self.via[:-1]]
+        with patch.object(machine.os, "name", "nt"):
+            self.assertEqual(machine.via_command(*self.via[1:-2]), subprocess.list2cmdline(argv))
+        with patch.object(machine.os, "name", "posix"):
+            self.assertEqual(machine.via_command(*self.via[1:-2]), shlex.join(argv))
 
 
 if __name__ == "__main__":
