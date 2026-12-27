@@ -19,6 +19,13 @@ LAYOUTS = ("vc-left", "vc-right")
 ASSETS = {"layouts/vc-left.json", "layouts/vc-right.json", "themes/vc-dark.json", "themes/vc-light.json"}
 STATE = ".customize-herdr"
 MANIFEST = STATE + "/manifest.json"
+KEYS_FILE = "keys.json"
+KEYS_BACKUP = STATE + "/originals/keys.json"
+SMART_BINDINGS = {"ctrl-c": "vc-tabs.smart-copy"}
+COPY_BINDINGS = {
+    "ctrl-c": "terminal.copy",
+    "ctrl-shift-c": {"command": "terminal.send_key", "args": {"keys": "ctrl-c"}},
+}
 PILLOW = "mods/vc-source/.pillow/"
 PILLOW_CHECK = """
 import io, sys
@@ -104,9 +111,35 @@ def _digest(data):
     return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+def _find_main_node(node):
+    if isinstance(node, dict):
+        if node.get("id") == "main":
+            return node
+        for child in node.get("children", []):
+            found = _find_main_node(child)
+            if found is not None:
+                return found
+    return None
+
+
+def _canonicalize_splits(node):
+    if isinstance(node, list):
+        for i, item in enumerate(node):
+            if isinstance(item, dict) and item.get("id") == "vc-split-root":
+                main = _find_main_node(item)
+                if main is not None:
+                    main.pop("size", None)
+                    node[i] = main
+                    continue
+            _canonicalize_splits(item)
+    elif isinstance(node, dict):
+        for value in node.values():
+            _canonicalize_splits(value)
+
+
 def _installed_digest(key, data):
-    # Herdr rewrites layout JSON as the wallpaper changes. Those values are
-    # rebuilt from wallpaper.json when the source control mod starts.
+    # Herdr rewrites layout JSON as the wallpaper changes or workspace splits
+    # open. Those values are managed live without flagging hand edits.
     if data is None or not key.startswith("layouts/"):
         return _digest(data)
     try:
@@ -114,6 +147,7 @@ def _installed_digest(key, data):
     except ValueError:
         return _digest(data)  # Archive a malformed local edit, too.
     if isinstance(layout, dict):
+        _canonicalize_splits(layout)
         # Canonicalize to the original dark value for old manifests too.
         if layout.get("theme") == "vc-light":
             layout["theme"] = "vc-dark"
@@ -195,7 +229,138 @@ def _pillow_files(home, work, old, offline):
     return {}
 
 
-def _plan(home, old, files, previous):
+def _load_keys_object(path, data):
+    if data is None:
+        return {}
+    parsed = json.loads(data)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    terminal = parsed.get("terminal")
+    if terminal is not None and not isinstance(terminal, dict):
+        raise ValueError(f"Expected 'terminal' object in {path}")
+    return parsed
+
+
+def _restore_managed_keys(data, managed, created_terminal):
+    terminal = data.get("terminal")
+    if not isinstance(terminal, dict):
+        return
+    for key, info in managed.items():
+        if key in terminal and terminal[key] == info["applied"]:
+            if info["prev_present"]:
+                terminal[key] = info["prev_value"]
+            else:
+                del terminal[key]
+    if created_terminal and terminal == {}:
+        data.pop("terminal", None)
+
+
+def _plan_keys(home, saved_ctrl_c, target_mode, remove):
+    keys_path = _path(home, KEYS_FILE)
+    backup_path = _path(home, KEYS_BACKUP)
+    current = _read(keys_path)
+    backup = _read(backup_path)
+    changes = {}
+
+    if remove or target_mode == "off":
+        if saved_ctrl_c is None:
+            return changes, None
+        if not isinstance(saved_ctrl_c, dict):
+            raise ValueError("Unsupported ctrl_c metadata in manifest.")
+        if saved_ctrl_c["had_file"]:
+            if _digest(backup) != saved_ctrl_c["original_digest"]:
+                raise ValueError(f"Missing or modified backup: {backup_path}")
+        elif backup is not None:
+            raise ValueError(f"Unexpected backup file: {backup_path}")
+        if current is not None:
+            applied_digest = saved_ctrl_c.get("applied_digest")
+            if applied_digest is not None and _digest(current) == applied_digest:
+                changes[keys_path] = backup if saved_ctrl_c["had_file"] else None
+            else:
+                data = _load_keys_object(keys_path, current)
+                _restore_managed_keys(
+                    data,
+                    saved_ctrl_c.get("managed", {}),
+                    bool(saved_ctrl_c.get("created_terminal")),
+                )
+                restored = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                if restored != current:
+                    changes[keys_path] = restored
+        if backup is not None:
+            changes[backup_path] = None
+        return changes, None
+
+    bindings = SMART_BINDINGS if target_mode == "smart" else COPY_BINDINGS
+    data = _load_keys_object(keys_path, current)
+    if saved_ctrl_c is None:
+        if backup is not None:
+            raise ValueError(f"Untracked backup already exists: {backup_path}")
+        had_file = current is not None
+        original_digest = _digest(current)
+        created_terminal = "terminal" not in data
+        managed = {}
+        was_dirty = False
+        if had_file:
+            changes[backup_path] = current
+    else:
+        if not isinstance(saved_ctrl_c, dict):
+            raise ValueError("Unsupported ctrl_c metadata in manifest.")
+        if saved_ctrl_c["had_file"]:
+            if _digest(backup) != saved_ctrl_c["original_digest"]:
+                raise ValueError(f"Missing or modified backup: {backup_path}")
+        elif backup is not None:
+            raise ValueError(f"Unexpected backup file: {backup_path}")
+        had_file = saved_ctrl_c["had_file"]
+        original_digest = saved_ctrl_c["original_digest"]
+        created_terminal = bool(saved_ctrl_c.get("created_terminal"))
+        managed = {k: dict(v) for k, v in saved_ctrl_c.get("managed", {}).items()}
+        prev_applied = saved_ctrl_c.get("applied_digest")
+        was_dirty = prev_applied is None or _digest(current) != prev_applied
+
+    terminal = data.get("terminal")
+    if isinstance(terminal, dict) and saved_ctrl_c is not None and saved_ctrl_c.get("mode") == target_mode:
+        if all(k in terminal and terminal[k] == val for k, val in bindings.items()) and set(managed) == set(bindings):
+            return changes, saved_ctrl_c
+
+    terminal = data.setdefault("terminal", {})
+    for old_key in list(managed):
+        if old_key not in bindings:
+            info = managed.pop(old_key)
+            if old_key in terminal and terminal[old_key] == info["applied"]:
+                if info["prev_present"]:
+                    terminal[old_key] = info["prev_value"]
+                else:
+                    del terminal[old_key]
+    for key, val in bindings.items():
+        if key not in managed:
+            managed[key] = {
+                "prev_present": key in terminal,
+                "prev_value": terminal.get(key),
+                "applied": val,
+            }
+        else:
+            managed[key]["applied"] = val
+        terminal[key] = val
+
+    new_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if current != new_bytes:
+        changes[keys_path] = new_bytes
+        applied_bytes = new_bytes
+    else:
+        applied_bytes = current
+    applied_digest = None if was_dirty else _digest(applied_bytes)
+    meta = {
+        "mode": target_mode,
+        "had_file": had_file,
+        "original_digest": original_digest,
+        "applied_digest": applied_digest,
+        "created_terminal": created_terminal,
+        "managed": managed,
+    }
+    return changes, meta
+
+
+def _plan(home, old, files, previous, *, ctrl_c_meta=None, extra_changes=None):
     """Write only changed files. Keep the pre-install copy across upgrades."""
     changes = {}
     managed = {}
@@ -243,9 +408,14 @@ def _plan(home, old, files, previous):
         if current != data:
             changes[path] = data
 
+    if extra_changes:
+        changes.update(extra_changes)
+
     manifest = _path(home, MANIFEST)
-    content = json.dumps({"version": 1, "previous": previous, "files": managed},
-                         indent=2, sort_keys=True).encode() if managed else None
+    manifest_data = {"version": 1, "previous": previous, "files": managed}
+    if ctrl_c_meta is not None:
+        manifest_data["ctrl_c"] = ctrl_c_meta
+    content = json.dumps(manifest_data, indent=2, sort_keys=True).encode() if (managed or ctrl_c_meta) else None
     if _read(manifest) != content:
         changes[manifest] = content
     return changes
@@ -286,7 +456,7 @@ def _apply(home, work, changes, activate):
                 parent = parent.parent
 
 
-def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=False):
+def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=False, ctrl_c=None):
     home = home.expanduser().resolve()
     if not (home / "layouts/main.json").is_file():
         raise ValueError(f"Missing {home / 'layouts/main.json'}. Start Herdr once first.")
@@ -297,6 +467,8 @@ def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=Fals
     exe = _herdr()
     if not exe and not no_switch:
         raise ValueError("Add herdr-app to PATH or pass --no-switch for an offline installation.")
+    if not remove and ctrl_c is not None and ctrl_c not in ("smart", "copy", "off"):
+        raise ValueError(f"Unsupported --ctrl-c mode: {ctrl_c}")
     with TemporaryDirectory(dir=home, prefix=".vc-stage-") as temp:
         work = Path(temp)
         files = {} if remove else _package(home, work / "bundle", exe)
@@ -309,9 +481,25 @@ def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=Fals
         }
         if saved["version"] != 1 or not isinstance(saved["files"], dict):
             raise ValueError(f"Unsupported manifest: {manifest}")
+        saved_ctrl_c = saved.get("ctrl_c")
+        if remove:
+            effective_ctrl_c = "off"
+        elif sys.platform == "darwin":
+            if ctrl_c in ("smart", "copy"):
+                print("macOS separates Cmd+C and Ctrl+C natively; skipping --ctrl-c keybinding.",
+                      file=sys.stderr)
+            effective_ctrl_c = "off"
+        elif ctrl_c is not None:
+            effective_ctrl_c = ctrl_c
+        elif isinstance(saved_ctrl_c, dict) and saved_ctrl_c.get("mode") in ("smart", "copy"):
+            effective_ctrl_c = saved_ctrl_c["mode"]
+        else:
+            effective_ctrl_c = "off"
         if not remove:
             files.update(_pillow_files(home, work, saved["files"], offline))
-        changes = _plan(home, saved["files"], files, saved["previous"])
+        keys_changes, ctrl_c_meta = _plan_keys(home, saved_ctrl_c, effective_ctrl_c, remove)
+        changes = _plan(home, saved["files"], files, saved["previous"],
+                        ctrl_c_meta=ctrl_c_meta, extra_changes=keys_changes)
         activate = None
         if remove:
             if not no_switch and active in LAYOUTS:
@@ -342,6 +530,12 @@ def main(remove=False):
     if not remove:
         parser.add_argument("--offline", action="store_true", help="Use existing Pillow only, without downloads")
         parser.add_argument("--side", choices=("left", "right"), help="Dock Spaces on this side")
+        parser.add_argument(
+            "--ctrl-c",
+            choices=("smart", "copy", "off"),
+            default=None,
+            help="Windows/Linux Ctrl+C mode: smart (copy when selected, interrupt otherwise), copy, or off",
+        )
     try:
         deploy(remove=remove, **vars(parser.parse_args()))
     except (KeyError, ValueError, TypeError, OSError, RuntimeError, subprocess.SubprocessError) as error:

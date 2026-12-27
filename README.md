@@ -31,9 +31,35 @@ python scripts/install.py
 
 「跟随明暗」仅用于本机 Windows，需要 PowerShell 及 PATH 中的 Codex CLI。它在子进程中设置 `FORCE_COLOR=1`，输入行使用终端背景，Codex 和继承该变量的工具可能只显示 16 色。不会修改系统环境变量、默认启动命令或关闭原标签页。
 
-## 连接 IP 会变化的 Windows 电脑
+## 智能 Ctrl+C（Windows / Linux）
 
-已有 [dflink](https://github.com/mmmmmcree/dflink) 配对时，可按 [Herdr 远程连接与首次 SSH 设置](docs/dflink.md) 添加远程机器。Herdr 每次重连都按配对设备 ID 查询最新地址，SSH 单独验证主机密钥。此功能独立启用，安装主题不会开通远程登录。
+在 Windows 和 Linux 上，默认不改动 `keys.json`。如果需要像桌面应用一样用 `Ctrl+C` 复制选区，可在安装或更新时显式启用：
+
+```powershell
+python scripts/install.py --ctrl-c smart   # 推荐：有选区时复制并清除选区，无选区时发送 Ctrl+C 中断
+python scripts/install.py --ctrl-c copy    # 互换：Ctrl+C 固定复制，Ctrl+Shift+C 发送 Ctrl+C 中断
+python scripts/install.py --ctrl-c off     # 还原 keys.json 中的相关快捷键
+```
+
+- 升级安装时未传 `--ctrl-c` 会保留当前模式；卸载时自动恢复原文件（若之后还手动改过其他快捷键，则只精准还原由本工具管理的绑定）。
+- 在 `agy`、Codex 等接管鼠标的 TUI 程序中，请先按住 `Shift` 拖拽选中文本，再按 `Ctrl+C` 复制。
+- macOS 本身已区分 `Cmd+C` 与 `Ctrl+C`，安装器会自动跳过该参数，不修改 `keys.json`。
+- 该功能通过 `vc-tabs` 响应，切回 Herdr 自带的 `main` 布局时不生效。
+
+## 多工作区同屏分屏
+
+支持将 2 个或任意多个工作区（含远程机器 Space）同屏分屏，类似 VS Code 的拖拽分屏：
+
+- **拖拽分屏**：从左侧/右侧边栏按住任意 Space 或 Agent（含子 Agent 助手及折叠窄栏图标）拖出到工作区区域，或从顶部标签栏向下拖出 Tab 到工作区左/右/上/下边缘即可横/纵向分屏（显示霓虹预览框），拖到中心可替换分屏或与主工作区交换（Agent 拖到主工作区中心为聚焦）。在侧栏内上下拖动仍用于 Space 排序。
+- **工作区去重（防镜像）**：属于某个工作区的主 Agent 在分屏时按**整个工作区**处理，打开到该 Agent 所在标签/终端；同一工作区不会在屏幕上重复镜像。已在分屏中的 Space 显示青色圆点，点击会直接聚焦对应分屏，拖拽到其他位置会移动或交换；若通过快捷键将主工作区切换到已分屏的工作区，原分屏会自动与旧主工作区交换（或关闭）。仅后台子 Agent 助手或顶部非当前活动 Tab 按独立终端方式分屏（同样按终端去重）。
+- **嵌套与重排**：支持在任意分屏上继续切分，实现 2、3、N 个工作区或 Agent 同屏。按住分屏标题栏拖拽可移动到其他边缘或与其他分屏交换位置。
+- **快捷入口**：右键未分屏的 Space 或 Agent 可选择「向右分屏 / 向下分屏」，已分屏时显示「聚焦分屏 / 与主工作区交换 / 关闭分屏」；命令面板搜索 `split workspace`（选择框自动过滤已在屏幕上显示的工作区，含「关闭所有工作区分屏」）。
+- **分屏标题栏**：每个额外分屏保留独立标题栏，显示 Space 或子 Agent 名称、实时 Agent 状态（工作/待处理/完成）、该工作区的 Tab 列表（多窗格 Tab 再次点击可轮换窗格）、`+` 新建后台标签、与主工作区交换、继续分屏或关闭分屏（仅移除分屏视图，不关闭终端）。
+- **兼容性**：额外分屏使用 Herdr 的 `{ "terminal": "..." }` 组合块，主工作区 `"main"` 保持完整。壁纸与深浅主题会同步应用到所有分屏，安装器升级与卸载时也会自动忽略动态分屏结构，不误判为手改布局。
+
+## 连接 IP 会变化的远程电脑
+
+已有 [dflink](https://github.com/mmmmmcree/dflink) 配对时，可按 [Herdr 远程连接与首次 SSH 设置](docs/dflink.md) 添加 Windows、Linux 或 macOS 远程机器。Herdr 每次重连都按配对设备 ID 查询最新地址，SSH 单独验证主机密钥。此功能独立启用，安装主题不会开通远程登录。
 
 ## 多仓库工作区
 

@@ -13,32 +13,36 @@ const api = url(`
   export const readTextFile = async path => globalThis.host.files.get(path) ?? null;
   export const writeTextFile = async (...args) => globalThis.host.write(...args);
   export const nextCommand = async () => globalThis.host.next();
-  export const focused = () => ({cwd: "project with spaces"});
+  export const focused = () => globalThis.host.focus ?? {cwd: "project with spaces"};
   export const spaces = () => [{id:"s1", active:true, machine:globalThis.host.machine}];
   export const settings = () => ({});
   export const window = () => ({platform:"windows"});
   export const layout = () => globalThis.host.layout("left");
   export const theme = () => ({background:layout().theme === "vc-light" ? "#F6F7FA" : "#121314"});
   export const run = (...args) => globalThis.host.calls.push(args);
+  export const openOverlay = spec => { globalThis.host.overlays.push(spec); return "ov-1"; };
   export const notify = msg => globalThis.host.messages.push(msg);
 `);
+const splitSync = url(`export async function closeAllWorkspaceSplits() { globalThis.host.calls.push(["split-close-all"]); }`);
 const look = url(source("../mods/vc-source/look.js").replace('"herdr"', JSON.stringify(api)));
 const actions = await import(url(source("../scripts/tab-actions.js")
   .replace('"herdr"', JSON.stringify(api))
   .replace('"./look.js"', JSON.stringify(look))
-  .replace('"./sidebar.js"', JSON.stringify(url("export " + findNode.toString())))));
+  .replace('"./sidebar.js"', JSON.stringify(url("export " + findNode.toString())))
+  .replace('"./split-sync.js"', JSON.stringify(splitSync))));
 
 const home = side => "/app/layouts/vc-" + side + ".json";
 const wall = "/app/.customize-herdr/wallpaper.json";
 const frame = digit => "backgrounds/vc-bg-" + digit.repeat(32) + ".jpg";
 const initial = {theme:"vc-dark", children:[
   {id:"main", background:"border", content:{pane:{background:"background"}}},
+  {id:"vc-split-term-1", background:"background", content:{terminal:"t2"}},
   {id:"source-control", size:{weight:3}},
 ]};
 
 function createHost() {
   return globalThis.host = {
-    calls: [], messages: [], writes: [],
+    calls: [], messages: [], writes: [], overlays: [], focus: undefined,
     files: new Map(["left", "right"].map(side => [home(side), JSON.stringify(initial)])),
     layout(side) { return JSON.parse(this.files.get(home(side))); },
     write(path, data, expected) {
@@ -63,8 +67,9 @@ test("light and dark roll together on both sides and keep the same wallpaper", a
       const tree = h.layout(side);
       assert.equal(tree.theme, theme);
       assert.deepEqual(findNode(tree, "main").background, { image, fit:"cover" });
+      assert.deepEqual(findNode(tree, "vc-split-term-1").background, { image, fit:"cover" });
       assert.equal(tree.terminal_opacity, 0);
-      assert.deepEqual(tree.children[1], initial.children[1]);
+      assert.deepEqual(tree.children[2], initial.children[2]);
     }
   }
   assert.deepEqual(h.writes, ["right","left","right","left"].map(home));
@@ -73,7 +78,41 @@ test("light and dark roll together on both sides and keep the same wallpaper", a
   await h.send("toggle-theme");
   assert.equal(h.layout("left").theme, "vc-light");
   assert.equal(findNode(h.layout("left"), "main").background, "background");
+  assert.equal(findNode(h.layout("left"), "vc-split-term-1").background, "background");
   assert.equal(h.layout("left").terminal_opacity, 1);
+});
+
+test("smart-copy copies and clears when selected, sends ctrl-c otherwise, and ignores non-terminals", async () => {
+  const h = createHost();
+  h.focus = { terminal: "t1", shown: null, selection: { start: { row: 0, col: 0 }, end: { row: 0, col: 3 } } };
+  await h.send("smart-copy");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
+
+  h.calls.length = 0;
+  h.focus = { terminal: "t1", shown: null, selection: null };
+  await h.send("smart-copy");
+  assert.deepEqual(h.calls, [["terminal.send_key", { keys: "ctrl-c" }]]);
+
+  h.calls.length = 0;
+  h.focus = { terminal: null, shown: "t9", selection: { start: { row: 1, col: 0 }, end: { row: 1, col: 2 } } };
+  await h.send("smart-copy");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
+
+  h.calls.length = 0;
+  h.focus = { terminal: null, shown: null, selection: null };
+  await h.send("smart-copy");
+  assert.deepEqual(h.calls, []);
+});
+
+test("workspace split palette commands open picker overlays or close all splits", async () => {
+  const h = createHost();
+  await h.send("split-pick-right", "split-pick-down", "split-close-all");
+  assert.deepEqual(h.overlays.map(o => [o.mod, o.props.role, o.props.targetId, o.props.direction]), [
+    ["vc-split", "picker", "main", "right"],
+    ["vc-split", "picker", "main", "down"],
+  ]);
+  assert.deepEqual(h.calls, [["split-close-all"]]);
+  assert.deepEqual(h.messages, []);
 });
 
 test("a concurrent layout edit survives a toggle, without a wallpaper", async () => {

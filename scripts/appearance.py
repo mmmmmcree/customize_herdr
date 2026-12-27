@@ -290,6 +290,23 @@ def _patch_sidebar_js(text: str) -> str:
     return text
 
 
+def _copy_split_helpers(dst_dir: Path) -> None:
+    src_dir = ROOT / "mods" / "vc-split"
+    for name in ("split-model.js", "split-sync.js", "split-drag.js"):
+        shutil.copyfile(src_dir / name, dst_dir / name)
+
+
+def _build_vc_split(dest: Path) -> None:
+    src_dir = ROOT / "mods" / "vc-split"
+    dst_dir = dest / "mods" / "vc-split"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("mod.json", "main.js"):
+        shutil.copyfile(src_dir / name, dst_dir / name)
+    _copy_split_helpers(dst_dir)
+    _write_text(dst_dir / "vc-theme.js", VC_THEME_JS)
+    shutil.copyfile(ROOT / "mods/vc-source/look.js", dst_dir / "look.js")
+
+
 def _build_vc_tabs(home: Path, dest: Path) -> None:
     src_dir = home / "mods" / "sheet-tabs"
     dst_dir = dest / "mods" / "vc-tabs"
@@ -299,6 +316,7 @@ def _build_vc_tabs(home: Path, dest: Path) -> None:
 
     _copy_mod_base(src_dir, dst_dir, skip_extra={"foot-left.svg", "foot-right.svg", "preview.svg"})
     _write_text(dst_dir / "vc-theme.js", VC_THEME_JS)
+    _copy_split_helpers(dst_dir)
     shutil.copyfile(ROOT / "mods/vc-source/look.js", dst_dir / "look.js")
     shutil.copyfile(ROOT / "scripts/tab-actions.js", dst_dir / "tab-actions.js")
     _write_text(dst_dir / "preview-left.svg", _preview_svg(right=False))
@@ -308,6 +326,15 @@ def _build_vc_tabs(home: Path, dest: Path) -> None:
         json.dumps({"place": "none", "title": "VC 2026 Tabs", "palette": [{
             "group": "VC 2026", "title": "切换浅色 / 深色主题",
             "words": "toggle theme light dark", "command": "vc-tabs.toggle-theme",
+        }, {
+            "group": "VC 2026", "title": "向右分屏工作区",
+            "words": "split workspace right", "command": "vc-tabs.split-pick-right",
+        }, {
+            "group": "VC 2026", "title": "向下分屏工作区",
+            "words": "split workspace down", "command": "vc-tabs.split-pick-down",
+        }, {
+            "group": "VC 2026", "title": "关闭所有工作区分屏",
+            "words": "close all workspace splits", "command": "vc-tabs.split-close-all",
         }, {
             "group": "VC 2026", "title": "恢复 Codex 会话（跟随明暗，16 色）",
             "words": "resume codex adaptive theme", "command": "vc-tabs.codex-resume",
@@ -323,8 +350,16 @@ def _build_vc_tabs(home: Path, dest: Path) -> None:
         main_js,
         'import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";',
         'import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar, sidebarOnRight } from "./sidebar.js";\n'
-        'import { NEON, tabAccentEdge, tabBottomGlow, navEdge } from "./vc-theme.js";',
+        'import { NEON, tabAccentEdge, tabBottomGlow, navEdge } from "./vc-theme.js";\n'
+        'import { SplitDragController } from "./split-drag.js";\n'
+        'import { pickTerminalForSpace } from "./split-model.js";',
         "vc-tabs imports",
+    )
+    main_js = _replace_once(
+        main_js,
+        '    this.pressed = null;\n    this.scroll = ScrollHandle.new();',
+        '    this.pressed = null;\n    this.splitDrag = new SplitDragController();\n    this.scroll = ScrollHandle.new();',
+        "vc-tabs init splitDrag",
     )
     main_js = _replace_once(
         main_js,
@@ -455,6 +490,46 @@ def _build_vc_tabs(home: Path, dest: Path) -> None:
         '    return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right)',
         '    return h_flex().id("sheet-tab-row").relative().size_full().min_w(0).pl(left).pr(right).bg(t.chrome).border_b(1).border_color(t.border)',
         "vc-tabs root bar",
+    )
+    main_js = _replace_once(
+        main_js,
+        '        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = c.id; if (e.click_count === 2) run("tab.rename", { id: c.id }); })\n'
+        '        .on_mouse_up("left", () => {\n'
+        '          const from = this.pressed; this.pressed = null;\n'
+        '          if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });\n'
+        '          else run("tab.select", { id: c.id });\n'
+        '        })',
+        '        .on_mouse_down("left", (e, cx) => {\n'
+        '          cx.stop_propagation();\n'
+        '          this.pressed = c.id;\n'
+        '          if (e.click_count === 2) { this.splitDrag.cancel(); run("tab.rename", { id: c.id }); }\n'
+        '          else if (space) {\n'
+        '            const picked = pickTerminalForSpace(space, allPanes, c.id);\n'
+        '            this.splitDrag.begin({ kind: "tab", spaceId: space.id, tabId: c.id, terminal: picked.terminal, pinMode: c.active ? "workspace" : "terminal", label: `${space.name} · ${name}` }, e.position);\n'
+        '          }\n'
+        '        })\n'
+        '        .on_mouse_up("left", () => {\n'
+        '          if (this.splitDrag.isActiveWorkspaceDrop()) return;\n'
+        '          this.splitDrag.cancel();\n'
+        '          const from = this.pressed; this.pressed = null;\n'
+        '          if (from && from !== c.id && shown.some(tab => tab.id === from)) run("tab.move", { id: from, index: i + 1 });\n'
+        '          else run("tab.select", { id: c.id });\n'
+        '        })',
+        "vc-tabs tab drag handlers",
+    )
+    main_js = _replace_once(
+        main_js,
+        '      .on_window_mouse_move(e => { if (e.pressed_button !== "left") this.pressed = null; })\n'
+        '      .on_mouse_up("left", () => { this.pressed = null; })',
+        '      .on_window_mouse_move(e => {\n'
+        '        if (e.pressed_button !== "left") { this.pressed = null; this.splitDrag.cancel(); return; }\n'
+        '        this.splitDrag.move(e);\n'
+        '      })\n'
+        '      .on_window_mouse_up("left", e => {\n'
+        '        if (this.splitDrag.end(e)) this.pressed = null;\n'
+        '      })\n'
+        '      .on_mouse_up("left", () => { this.pressed = null; this.splitDrag.cancel(); })',
+        "vc-tabs window drag handlers",
     )
     main_js = _replace_once(
         main_js,
@@ -601,6 +676,18 @@ def _patch_vc_side_main(text: str) -> str:
     )
     text = _replace_once(
         text,
+        '  cancelSpaceDrag(cx) {\n'
+        '    if (this.spaces.pressed === null) return;\n'
+        '    this.spaces.pressed = this.spaces.over = null;\n'
+        '    cx.notify();\n'
+        '  }',
+        '  cancelSpaceDrag(cx) {\n'
+        '    this.spaces.cancelDrag(cx);\n'
+        '  }',
+        "vc-side cancelSpaceDrag",
+    )
+    text = _replace_once(
+        text,
         '    return v_flex().size_full().min_h(0).text_size(13)\n'
         '      .on_window_mouse_move((e, cx) => {\n'
         '        if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);\n'
@@ -612,7 +699,10 @@ def _patch_vc_side_main(text: str) -> str:
         '      .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)',
         '    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(12.5)\n'
         '      .on_window_mouse_move((e, cx) => {\n'
-        '        if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);\n'
+        '        this.spaces.onWindowMouseMove(e, cx);\n'
+        '      })\n'
+        '      .on_window_mouse_up("left", (e, cx) => {\n'
+        '        this.spaces.onWindowMouseUp(e, cx);\n'
         '      })\n'
         '      .when(searchRow, el => el.child(h_flex().flex_none().px(6).pt(4).pb(2).child(this.search(t, mac, width))))\n'
         '      .child(this.heading(t, narrow ? "" : "SPACES").mx(narrow ? 0 : 4)\n'
@@ -630,11 +720,18 @@ def _patch_vc_side_main(text: str) -> str:
         '        .child("Agents show up here once they report their status.")))\n'
         '      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)',
         '    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(12.5)\n'
+        '      .on_window_mouse_move((e, cx) => {\n'
+        '        this.agents.onWindowMouseMove(e, cx);\n'
+        '      })\n'
+        '      .on_window_mouse_up("left", (e, cx) => {\n'
+        '        this.agents.onWindowMouseUp(e, cx);\n'
+        '      })\n'
         '      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(4).mt(2).child(sort)))\n'
         '      .when(!narrow && agents().length === 0, el => el.child(div().px(12).py(4).text_size(11.5).line_height("16px").text_color(t.dim)\n'
         '        .tooltip("Older versions and agents inside tmux may not report it.")\n'
         '        .child("Agents show up here once they report their status.")))\n'
-        '      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 4)',
+        '      .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 4)\n'
+        '        .on_mouse_up("left", (_e, cx) => this.agents.cancelDrag(cx))',
         "vc-side agentList container",
     )
     return text
@@ -644,15 +741,113 @@ def _patch_vc_side_spaces(text: str) -> str:
     text = _replace_once(
         text,
         'import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";',
-        'import { spaces, machines, panes, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";\n'
-        'import { selectedWash } from "./vc-theme.js";',
+        'import { spaces, machines, panes, layout, run, openOverlay, exec, hc, shared, setShared, watchFolder, window, checking, layoutOptions } from "herdr";\n'
+        'import { selectedWash } from "./vc-theme.js";\n'
+        'import { SplitDragController } from "./split-drag.js";\n'
+        'import { listSplitSlots } from "./split-model.js";\n'
+        'import { focusOrOpenInSplit } from "./split-sync.js";',
         "vc-side spaces imports",
     )
     text = _replace_once(
         text,
+        '    this.pressed = null;\n    this.over = null;',
+        '    this.pressed = null;\n    this.over = null;\n    this.splitDrag = new SplitDragController();',
+        "vc-side spaces init splitDrag",
+    )
+    text = _replace_once(
+        text,
         'openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });',
-        'openOverlay({ mod: "vc-side", kind: "popup", width: 216, height: 260, props: { menu: "space", space: w.id } });',
+        'openOverlay({ mod: "vc-side", kind: "popup", width: 216, height: 340, props: { menu: "space", space: w.id } });',
         "vc-side spaces menu mod",
+    )
+    text = _replace_once(
+        text,
+        '  orderingDue(now, ms) {',
+        '  cancelDrag(cx) {\n'
+        '    this.splitDrag.cancel();\n'
+        '    if (this.pressed === null && this.over === null) return;\n'
+        '    this.pressed = this.over = null;\n'
+        '    cx.notify();\n'
+        '  }\n\n'
+        '  onWindowMouseMove(e, cx) {\n'
+        '    if (this.pressed === null) return;\n'
+        '    if (e.pressed_button !== "left") { this.cancelDrag(cx); return; }\n'
+        '    if (this.splitDrag.move(e) && this.over !== null) {\n'
+        '      this.over = null;\n'
+        '      cx.notify();\n'
+        '    } else if (!this.splitDrag.active) {\n'
+        '      this.cancelDrag(cx);\n'
+        '    }\n'
+        '  }\n\n'
+        '  onWindowMouseUp(e, cx) {\n'
+        '    if (this.pressed === null) return;\n'
+        '    if (this.splitDrag.end(e)) {\n'
+        '      this.pressed = this.over = null;\n'
+        '      cx.notify();\n'
+        '      return;\n'
+        '    }\n'
+        '    const b = e?.bounds, p = e?.position;\n'
+        '    if (b && p && (p.x < b.x || p.x > b.x + b.width || p.y < b.y || p.y > b.y + b.height)) {\n'
+        '      this.cancelDrag(cx);\n'
+        '    }\n'
+        '  }\n\n'
+        '  orderingDue(now, ms) {',
+        "vc-side spaces drag methods",
+    )
+    text = _replace_once(
+        text,
+        '      .on_mouse_down("left", () => {\n'
+        '        this.pressed = w.id;\n'
+        '        this.over = w.id;\n'
+        '      })',
+        '      .on_mouse_down("left", (e) => {\n'
+        '        if (!this.splitDrag.begin({ kind: "space", spaceId: w.id, pinMode: "workspace", label: w.name }, e.position)) return;\n'
+        '        this.pressed = w.id;\n'
+        '        this.over = w.id;\n'
+        '      })',
+        "vc-side spaces row mouse down",
+    )
+    text = _replace_once(
+        text,
+        '      .on_mouse_up("left", (_e, cx) => {\n'
+        '        const from = this.pressed;\n'
+        '        const over = this.over;\n'
+        '        this.pressed = null;\n'
+        '        this.over = null;\n'
+        '        if (from !== null && over === w.id && from !== w.id) {\n'
+        '          const index = spaces().findIndex(s => s.id === w.id);\n'
+        '          if (index !== -1) run("space.move", { id: from, index: index + 1 });\n'
+        '        } else if (from === w.id) run("space.select", { id: w.id });',
+        '      .on_mouse_up("left", (_e, cx) => {\n'
+        '        if (this.splitDrag.isActiveWorkspaceDrop()) return;\n'
+        '        this.splitDrag.cancel();\n'
+        '        const from = this.pressed;\n'
+        '        const over = this.over;\n'
+        '        this.pressed = null;\n'
+        '        this.over = null;\n'
+        '        if (from !== null && over === w.id && from !== w.id) {\n'
+        '          const index = spaces().findIndex(s => s.id === w.id);\n'
+        '          if (index !== -1) run("space.move", { id: from, index: index + 1 });\n'
+        '        } else if (from === w.id && !focusOrOpenInSplit({ spaceId: w.id })) run("space.select", { id: w.id });',
+        "vc-side spaces row mouse up",
+    )
+    text = _replace_once(
+        text,
+        '      .on_click(() => run("space.select", { id: w.id }))\n'
+        '      .on_mouse_down("right", () => this.menu(w))',
+        '      .on_mouse_down("left", (e) => {\n'
+        '        if (!this.splitDrag.begin({ kind: "space", spaceId: w.id, pinMode: "workspace", label: w.name }, e.position)) return;\n'
+        '        this.pressed = w.id;\n'
+        '        this.over = w.id;\n'
+        '      })\n'
+        '      .on_mouse_up("left", (_e, cx) => {\n'
+        '        if (this.splitDrag.isActiveWorkspaceDrop()) return;\n'
+        '        const from = this.pressed;\n'
+        '        this.cancelDrag(cx);\n'
+        '        if (from === w.id && !focusOrOpenInSplit({ spaceId: w.id })) run("space.select", { id: w.id });\n'
+        '      })\n'
+        '      .on_mouse_down("right", () => this.menu(w))',
+        "vc-side spaces compact drag",
     )
     text = _replace_once(
         text,
@@ -691,8 +886,18 @@ def _patch_vc_side_spaces(text: str) -> str:
         '          .when(!tree && letters, el => el.child(letterMark(w.name, fill, 17, 10)))\n'
         '          .when(!tree && !letters, el => el.child(h_flex().w(14).flex_none().items_center().justify_center()\n'
         '            .child(emoji ? div().text_size(12.5).child(emoji) : div().size(8).rounded(2).bg(fill))))\n'
-        '          .child(div().flex_initial().min_w(SIDE_MIN).truncate().when(on, el => el.font_medium()).text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))',
+        '          .child(div().flex_initial().min_w(SIDE_MIN).truncate().when(on, el => el.font_medium()).text_color(on ? t.foreground : t.muted).child(emoji && !tree ? w.name.slice(emoji.length).trimStart() : w.name))\n'
+        '          .when(this.splitSpaceIds?.has(w.id), el => el.child(div().size(5).rounded_full().bg(t.working).flex_none().tooltip("已在分屏中显示")))',
         "vc-side spaces row content",
+    )
+    text = _replace_once(
+        text,
+        '  rows(t, collapsed, sp) {\n'
+        '    const ms = machines();',
+        '  rows(t, collapsed, sp) {\n'
+        '    this.splitSpaceIds = new Set(listSplitSlots(layout()).filter(s => s.pinMode !== "terminal" && s.space).map(s => s.space));\n'
+        '    const ms = machines();',
+        "vc-side spaces track split slots",
     )
     return text
 
@@ -701,9 +906,47 @@ def _patch_vc_side_agents(text: str) -> str:
     text = _replace_once(
         text,
         'import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";',
-        'import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";\n'
-        'import { selectedWash, blockedBadge } from "./vc-theme.js";',
+        'import { agents, terminals, panes, focused, spaces, hc, openOverlay, run, shared, setAgentOrder, window, layoutOptions } from "herdr";\n'
+        'import { selectedWash, blockedBadge } from "./vc-theme.js";\n'
+        'import { SplitDragController } from "./split-drag.js";\n'
+        'import { focusOrOpenInSplit } from "./split-sync.js";',
         "vc-side agents imports",
+    )
+    text = _replace_once(
+        text,
+        '    this.restoringPins = new Set();',
+        '    this.restoringPins = new Set();\n'
+        '    this.pressed = null;\n'
+        '    this.splitDrag = new SplitDragController();',
+        "vc-side agents init splitDrag",
+    )
+    text = _replace_once(
+        text,
+        '  restorePins(all) {',
+        '  cancelDrag(_cx) {\n'
+        '    this.splitDrag.cancel();\n'
+        '    this.pressed = null;\n'
+        '  }\n\n'
+        '  onWindowMouseMove(e, cx) {\n'
+        '    if (!this.pressed) return;\n'
+        '    if (e.pressed_button !== "left") { this.cancelDrag(cx); return; }\n'
+        '    this.splitDrag.move(e);\n'
+        '    if (!this.splitDrag.active) this.pressed = null;\n'
+        '  }\n\n'
+        '  onWindowMouseUp(e, cx) {\n'
+        '    if (!this.pressed) return;\n'
+        '    if (this.splitDrag.end(e)) { this.pressed = null; return; }\n'
+        '    const b = e?.bounds, p = e?.position;\n'
+        '    if (b && p && (p.x < b.x || p.x > b.x + b.width || p.y < b.y || p.y > b.y + b.height)) {\n'
+        '      this.cancelDrag(cx);\n'
+        '    }\n'
+        '  }\n\n'
+        '  menu(item) {\n'
+        '    openOverlay({ mod: "vc-side", kind: "popup", width: 216, height: item.pane ? 204 : 172,\n'
+        '      props: { menu: "agent", ...item } });\n'
+        '  }\n\n'
+        '  restorePins(all) {',
+        "vc-side agents drag methods",
     )
     text = _replace_once(
         text,
@@ -724,17 +967,118 @@ def _patch_vc_side_agents(text: str) -> str:
     )
     text = _replace_once(
         text,
+        '      .on_click(() => run("pane.focus", { pane: a.pane }))\n'
+        '      .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)\n'
+        '        .when(members.length > 0 && !forced, icon => icon.on_click(toggle))))',
+        '      .on_mouse_down("left", (e) => {\n'
+        '        const payload = {\n'
+        '          kind: "agent", pane: a.pane, spaceId: a.space, tabId: a.tab,\n'
+        '          terminal: a.address, listed: true, pinMode: "workspace",\n'
+        '          label: [a.space_name, detail || title].filter(Boolean).join(" · "),\n'
+        '        };\n'
+        '        if (!this.splitDrag.begin(payload, e.position)) return;\n'
+        '        this.pressed = payload;\n'
+        '      })\n'
+        '      .on_mouse_up("left", (_e, cx) => {\n'
+        '        if (this.splitDrag.isActiveWorkspaceDrop()) return;\n'
+        '        const pressed = this.pressed;\n'
+        '        this.cancelDrag(cx);\n'
+        '        if (pressed?.terminal === a.address && !focusOrOpenInSplit({ spaceId: a.space, tabId: a.tab, terminal: a.address, pane: a.pane, listed: true })) run("pane.focus", { pane: a.pane });\n'
+        '      })\n'
+        '      .on_mouse_down("right", (_e, cx) => {\n'
+        '        cx.stop_propagation();\n'
+        '        this.menu({ space: a.space, tab: a.tab, terminal: a.address, pane: a.pane,\n'
+        '          pinned: Boolean(a.pinned), listed: true });\n'
+        '      })\n'
+        '      .when(Boolean(pic), el => el.child(div().id(`agent-icon-${a.address}`).flex_none().child(pic)\n'
+        '        .when(members.length > 0 && !forced, icon => icon.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(toggle))))',
+        "vc-side agents row drag handlers",
+    )
+    text = _replace_once(
+        text,
+        '          .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))',
+        '          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())\n'
+        '          .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))',
+        "vc-side agents helper fold stop drag",
+    )
+    text = _replace_once(
+        text,
+        '          .tooltip(a.pinned ? "Unpin" : "Pin to the top")\n'
+        '          .on_click((_e, cx) => {',
+        '          .tooltip(a.pinned ? "Unpin" : "Pin to the top")\n'
+        '          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())\n'
+        '          .on_click((_e, cx) => {',
+        "vc-side agents pin stop drag",
+    )
+    text = _replace_once(
+        text,
+        '  subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority) {\n'
+        '    const pic = appIcon(k.program, 14, t);\n'
         '    return h_flex().id(`helper-${parent}-${k.address}`).h(26).pl(28).pr(8).rounded(7).flex_none().items_center()\n'
         '      .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()\n'
         '      .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))\n'
         '      .children(lines.map(line => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()\n'
         '        .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))',
+        '  subRow(t, parent, { terminal: k, status, lines }, shown, listed, byPriority, parentAgent) {\n'
+        '    const pic = appIcon(k.program, 14, t);\n'
         '    return h_flex().id(`helper-${parent}-${k.address}`).relative().overflow_hidden().h(24).pl(24).pr(7).rounded(4).flex_none().items_center()\n'
         '      .when(k.address === shown, el => el.bg(t.selected).child(selectedWash())).hover(s => s.bg(t.hover)).cursor_pointer()\n'
-        '      .on_click(() => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))\n'
+        '      .on_mouse_down("left", (e) => {\n'
+        '        const name = k.name || k.template || k.program?.name || k.address;\n'
+        '        const payload = {\n'
+        '          kind: "agent", pane: null, spaceId: parentAgent?.space ?? null,\n'
+        '          tabId: parentAgent?.tab ?? null, terminal: k.address,\n'
+        '          listed: listed.has(k.address), pinMode: listed.has(k.address) ? "workspace" : "terminal", label: name,\n'
+        '        };\n'
+        '        if (!this.splitDrag.begin(payload, e.position)) return;\n'
+        '        this.pressed = payload;\n'
+        '      })\n'
+        '      .on_mouse_up("left", (_e, cx) => {\n'
+        '        if (this.splitDrag.isActiveWorkspaceDrop()) return;\n'
+        '        const pressed = this.pressed;\n'
+        '        this.cancelDrag(cx);\n'
+        '        if (pressed?.terminal === k.address && !focusOrOpenInSplit({ spaceId: parentAgent?.space ?? null, tabId: parentAgent?.tab ?? null, terminal: k.address, pane: null, listed: listed.has(k.address) })) run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address });\n'
+        '      })\n'
+        '      .on_mouse_down("right", (_e, cx) => {\n'
+        '        cx.stop_propagation();\n'
+        '        this.menu({ space: parentAgent?.space ?? null, tab: parentAgent?.tab ?? null,\n'
+        '          terminal: k.address, pane: null, pinned: false, listed: listed.has(k.address) });\n'
+        '      })\n'
         '      .children(lines.map(line => div().self_start().mt(-4).w(9).h(16).mr(4).flex_none()\n'
         '        .when(Boolean(line), el => el.border_l(1.5).border_color(t.border))',
         "vc-side agents subRow",
+    )
+    text = _replace_once(
+        text,
+        '.tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))',
+        '.tooltip(`${a.space_name} · ${a.tab_name}`)\n'
+        '      .on_mouse_down("left", (e) => {\n'
+        '        const payload = {\n'
+        '          kind: "agent", pane: a.pane, spaceId: a.space, tabId: a.tab,\n'
+        '          terminal: a.address, listed: true, pinMode: "workspace",\n'
+        '          label: [a.space_name, a.program?.name || a.tab_name].filter(Boolean).join(" · "),\n'
+        '        };\n'
+        '        if (!this.splitDrag.begin(payload, e.position)) return;\n'
+        '        this.pressed = payload;\n'
+        '      })\n'
+        '      .on_mouse_up("left", (_e, cx) => {\n'
+        '        if (this.splitDrag.isActiveWorkspaceDrop()) return;\n'
+        '        const pressed = this.pressed;\n'
+        '        this.cancelDrag(cx);\n'
+        '        if (pressed?.terminal === a.address && !focusOrOpenInSplit({ spaceId: a.space, tabId: a.tab, terminal: a.address, pane: a.pane, listed: true })) run("pane.focus", { pane: a.pane });\n'
+        '      })\n'
+        '      .on_mouse_down("right", (_e, cx) => {\n'
+        '        cx.stop_propagation();\n'
+        '        this.menu({ space: a.space, tab: a.tab, terminal: a.address, pane: a.pane,\n'
+        '          pinned: Boolean(a.pinned), listed: true });\n'
+        '      })',
+        "vc-side agents rail drag handlers",
+    )
+    text = _replace_once(
+        text,
+        '...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];',
+        '...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority, a)))];',
+        "vc-side agents subRow parentAgent arg",
     )
     text = _replace_once(
         text,
@@ -752,6 +1096,126 @@ def _patch_vc_side_agents(text: str) -> str:
 
 
 def _patch_vc_side_menus(text: str) -> str:
+    text = _replace_once(
+        text,
+        'import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";',
+        'import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";\n'
+        'import { SPLIT_SLOT_PREFIX } from "./split-model.js";\n'
+        'import { closeWorkspaceSplit, findVisibleOwner, focusOrOpenInSplit, splitSpaceAt, swapSlotWithMain } from "./split-sync.js";',
+        "vc-side menu imports",
+    )
+    text = _replace_once(
+        text,
+        '    if (options.menu !== "space") {\n'
+        '      this.scroll = ScrollHandle.new();\n'
+        '      cx.spawn(async cx => {\n'
+        '        try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}\n'
+        '      });\n'
+        '      return;\n'
+        '    }',
+        '    if (options.menu !== "space") {\n'
+        '      this.scroll = ScrollHandle.new();\n'
+        '      if (options.menu === "machines") {\n'
+        '        cx.spawn(async cx => {\n'
+        '          try { this.coreMachines = await coreMachines(); cx.notify(); } catch {}\n'
+        '        });\n'
+        '      }\n'
+        '      return;\n'
+        '    }',
+        "vc-side menu constructor",
+    )
+    text = _replace_once(
+        text,
+        '  spaceItems() {',
+        '  agentItems() {\n'
+        '    const { space, tab, terminal, pane, pinned, listed } = this.options;\n'
+        '    const close = () => closeOverlay(props().overlay);\n'
+        '    const pinMode = !pane && terminal && !listed ? "terminal" : "workspace";\n'
+        '    const owner = findVisibleOwner({ spaceId: space ?? null, terminal, pinMode });\n'
+        '    const inSplit = typeof owner === "string" && owner.startsWith(SPLIT_SLOT_PREFIX);\n'
+        '    const splitSlotId = inSplit ? owner.slice(SPLIT_SLOT_PREFIX.length) : null;\n'
+        '    const splitActions = owner === null ? [\n'
+        '      { label: "向右分屏", icon: "panel-right", action: () => {\n'
+        '        close();\n'
+        '        splitSpaceAt({ targetId: "main", direction: "right", spaceId: space ?? null, tabId: tab ?? null, terminal, pinMode }).catch(() => {});\n'
+        '      } },\n'
+        '      { label: "向下分屏", icon: "panel-bottom", action: () => {\n'
+        '        close();\n'
+        '        splitSpaceAt({ targetId: "main", direction: "down", spaceId: space ?? null, tabId: tab ?? null, terminal, pinMode }).catch(() => {});\n'
+        '      } },\n'
+        '    ] : inSplit ? [\n'
+        '      { label: "聚焦分屏", icon: "terminal", action: () => {\n'
+        '        close();\n'
+        '        focusOrOpenInSplit({ spaceId: space ?? null, tabId: tab ?? null, terminal, pane, listed });\n'
+        '      } },\n'
+        '      { label: "与主工作区交换", icon: "panel-left", action: () => {\n'
+        '        close();\n'
+        '        swapSlotWithMain({ slotId: splitSlotId }).catch(() => {});\n'
+        '      } },\n'
+        '      { label: "关闭分屏", icon: "x", action: () => {\n'
+        '        close();\n'
+        '        closeWorkspaceSplit(splitSlotId).catch(() => {});\n'
+        '      } },\n'
+        '    ] : [];\n'
+        '    return [\n'
+        '      ...splitActions,\n'
+        '      ...(!inSplit ? [{ label: "聚焦", icon: "terminal", action: () => {\n'
+        '        close();\n'
+        '        if (pane) run("pane.focus", { pane });\n'
+        '        else run(listed ? "pane.focus" : "terminal.peek", { terminal });\n'
+        '      } }] : []),\n'
+        '      ...(pane ? [{ label: pinned ? "取消置顶" : "置顶", icon: pinned ? "pin-off" : "pin", separated: true, action: () => {\n'
+        '        close();\n'
+        '        run("terminal.pin", { terminal, pinned: !pinned });\n'
+        '      } }] : []),\n'
+        '    ];\n'
+        '  }\n\n'
+        '  spaceItems() {',
+        "vc-side menu agentItems",
+    )
+    text = _replace_once(
+        text,
+        '    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();',
+        '    const menu = this.options.menu === "space" ? this.spaceItems() : this.options.menu === "agent" ? this.agentItems() : this.machines();',
+        "vc-side menu dispatch",
+    )
+    text = _replace_once(
+        text,
+        '      command("Rename", "square-pen", "space.rename"),',
+        '      command("Rename", "square-pen", "space.rename"),\n'
+        '      ...(() => {\n'
+        '        const owner = findVisibleOwner({ spaceId: id, pinMode: "workspace" });\n'
+        '        if (owner === "main") return [];\n'
+        '        if (typeof owner === "string" && owner.startsWith(SPLIT_SLOT_PREFIX)) {\n'
+        '          const slotId = owner.slice(SPLIT_SLOT_PREFIX.length);\n'
+        '          return [\n'
+        '            { label: "聚焦分屏", icon: "terminal", action: () => {\n'
+        '              closeOverlay(props().overlay);\n'
+        '              focusOrOpenInSplit({ spaceId: id });\n'
+        '            } },\n'
+        '            { label: "与主工作区交换", icon: "panel-left", action: () => {\n'
+        '              closeOverlay(props().overlay);\n'
+        '              swapSlotWithMain({ slotId }).catch(() => {});\n'
+        '            } },\n'
+        '            { label: "关闭分屏", icon: "x", action: () => {\n'
+        '              closeOverlay(props().overlay);\n'
+        '              closeWorkspaceSplit(slotId).catch(() => {});\n'
+        '            } },\n'
+        '          ];\n'
+        '        }\n'
+        '        return [\n'
+        '          { label: "向右分屏", icon: "panel-right", action: () => {\n'
+        '            closeOverlay(props().overlay);\n'
+        '            splitSpaceAt({ targetId: "main", direction: "right", spaceId: id, pinMode: "workspace" }).catch(() => {});\n'
+        '          } },\n'
+        '          { label: "向下分屏", icon: "panel-bottom", action: () => {\n'
+        '            closeOverlay(props().overlay);\n'
+        '            splitSpaceAt({ targetId: "main", direction: "down", spaceId: id, pinMode: "workspace" }).catch(() => {});\n'
+        '          } },\n'
+        '        ];\n'
+        '      })(),',
+        "vc-side menu split items",
+    )
     text = _replace_once(
         text,
         'return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)',
@@ -776,6 +1240,7 @@ def _build_vc_side(home: Path, dest: Path) -> None:
 
     _copy_mod_base(src_dir, dst_dir)
     _write_text(dst_dir / "vc-theme.js", VC_THEME_JS)
+    _copy_split_helpers(dst_dir)
     shutil.copyfile(ROOT / "mods/vc-source/look.js", dst_dir / "look.js")
     _write_text(dst_dir / "brand.svg", BRAND_SVG)
     _write_text(
@@ -1164,6 +1629,7 @@ def build(home: Path, dest: Path) -> None:
     dest = Path(dest)
     _build_theme(dest)
     _build_layouts(home, dest)
+    _build_vc_split(dest)
     _build_vc_tabs(home, dest)
     _build_vc_side(home, dest)
     _build_vc_pane(home, dest)

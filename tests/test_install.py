@@ -267,6 +267,124 @@ class InstallerTests(unittest.TestCase):
             install.deploy(self.home, remove=True)
         self.assertEqual(snapshot(self.home), before)
 
+    def test_ctrl_c_smart_preserves_across_upgrades_and_restores_byte_for_byte(self):
+        keys = self.home / "keys.json"
+        original = '{\n  "terminal": {\n    "ctrl-shift-c": "terminal.copy"\n  }\n}\n'
+        put(keys, original)
+        install.deploy(self.home, ctrl_c="smart")
+        self.assertEqual(json.loads(keys.read_bytes())["terminal"]["ctrl-c"], "vc-tabs.smart-copy")
+        self.assertEqual(json.loads(keys.read_bytes())["terminal"]["ctrl-shift-c"], "terminal.copy")
+        # Upgrading without --ctrl-c preserves smart mode.
+        install.deploy(self.home)
+        self.assertEqual(json.loads(keys.read_bytes())["terminal"]["ctrl-c"], "vc-tabs.smart-copy")
+        # Switching smart -> copy -> smart restores ctrl-shift-c cleanly.
+        install.deploy(self.home, ctrl_c="copy")
+        term = json.loads(keys.read_bytes())["terminal"]
+        self.assertEqual(term["ctrl-c"], "terminal.copy")
+        self.assertEqual(term["ctrl-shift-c"], {"command": "terminal.send_key", "args": {"keys": "ctrl-c"}})
+        install.deploy(self.home, ctrl_c="smart")
+        term = json.loads(keys.read_bytes())["terminal"]
+        self.assertEqual(term["ctrl-c"], "vc-tabs.smart-copy")
+        self.assertEqual(term["ctrl-shift-c"], "terminal.copy")
+        # Disabling restores byte-for-byte.
+        install.deploy(self.home, ctrl_c="off")
+        self.assertEqual(keys.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.home / install.KEYS_BACKUP).exists())
+        # Re-enable then uninstall restores byte-for-byte too.
+        install.deploy(self.home, ctrl_c="smart")
+        install.deploy(self.home, remove=True)
+        self.assertEqual(keys.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.home / install.KEYS_BACKUP).exists())
+
+    def test_ctrl_c_surgical_restore_keeps_unrelated_user_edits(self):
+        keys = self.home / "keys.json"
+        put(keys, '{"terminal":{"ctrl-shift-c":"terminal.copy"}}\n')
+        install.deploy(self.home, ctrl_c="smart")
+        edited = json.loads(keys.read_bytes())
+        edited["global"] = {"alt-q": "app.help"}
+        put(keys, json.dumps(edited, indent=2) + "\n")
+        # Re-installing without changing mode must not overwrite user edits or erase dirty state.
+        install.deploy(self.home)
+        install.deploy(self.home, ctrl_c="copy")
+        install.deploy(self.home, remove=True)
+        final = json.loads(keys.read_bytes())
+        self.assertEqual(final["global"], {"alt-q": "app.help"})
+        self.assertNotIn("ctrl-c", final["terminal"])
+        self.assertEqual(final["terminal"]["ctrl-shift-c"], "terminal.copy")
+
+    def test_ctrl_c_creates_and_deletes_missing_keys_json_and_skips_macos(self):
+        keys = self.home / "keys.json"
+        self.assertFalse(keys.exists())
+        with patch.object(install.sys, "platform", "darwin"):
+            install.deploy(self.home, ctrl_c="smart")
+        self.assertFalse(keys.exists())
+        install.deploy(self.home, ctrl_c="smart")
+        self.assertTrue(keys.exists())
+        install.deploy(self.home, remove=True)
+        self.assertFalse(keys.exists())
+
+    def test_ctrl_c_rolls_back_on_rejected_switch(self):
+        keys = self.home / "keys.json"
+        put(keys, '{"global":{"alt-1":"space.select:1"}}\n')
+        before = snapshot(self.home)
+        with patch.object(install, "_switch", side_effect=RuntimeError("rejected")):
+            with self.assertRaisesRegex(RuntimeError, "rejected"):
+                install.deploy(self.home, ctrl_c="smart")
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_split_workspace_tree_does_not_count_as_layout_edit(self):
+        layout = {
+            "theme": "vc-dark",
+            "id": "root",
+            "type": "row",
+            "children": [{
+                "id": "sheet",
+                "type": "row",
+                "children": [{
+                    "id": "main",
+                    "type": "block",
+                    "background": "border",
+                    "content": {"tab": "active", "pane": {"background": "background"}},
+                }],
+            }],
+        }
+
+        def build(home, dest):
+            self.build(home, dest)
+            put(dest / "layouts/vc-left.json", json.dumps(layout))
+
+        with patch.object(install, "_build", build):
+            install.deploy(self.home)
+            split_layout = json.loads(self.layout.read_bytes())
+            split_layout["children"][0]["children"][0] = {
+                "id": "vc-split-root",
+                "type": "row",
+                "size": {"weight": 1},
+                "children": [
+                    {
+                        "id": "main",
+                        "type": "block",
+                        "size": {"weight": 2},
+                        "background": {"image": "backgrounds/vc-bg-" + "a" * 32 + ".jpg"},
+                        "content": {"tab": "active", "pane": {"background": "#12131400"}},
+                    },
+                    {
+                        "id": "vc-split-node-1",
+                        "type": "column",
+                        "size": {"weight": 1},
+                        "children": [
+                            {"id": "vc-split-slot-1", "type": "column", "children": []},
+                            {"id": "vc-split-slot-2", "type": "column", "children": []},
+                        ],
+                    },
+                ],
+            }
+            put(self.layout, json.dumps(split_layout, indent=2))
+            install.deploy(self.home)
+            self.assertEqual(json.loads(self.layout.read_bytes()), split_layout)
+            install.deploy(self.home, remove=True)
+            self.assertFalse((self.home / install.STATE / "edits").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

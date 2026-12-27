@@ -63,8 +63,24 @@ class LayoutTests(unittest.TestCase):
             for item in ("sun", "moon"):
                 self.assertIn(f"mods/vc-source/{item}.svg", files)
             actions = json.loads(files["mods/vc-tabs/mod.json"])["palette"]
-            self.assertTrue({"vc-tabs.toggle-theme", "vc-tabs.codex-resume", "vc-tabs.codex-new"}
-                            <= {item["command"] for item in actions})
+            self.assertTrue({
+                "vc-tabs.toggle-theme",
+                "vc-tabs.split-pick-right",
+                "vc-tabs.split-pick-down",
+                "vc-tabs.split-close-all",
+                "vc-tabs.codex-resume",
+                "vc-tabs.codex-new",
+            } <= {item["command"] for item in actions})
+            for split_file in (
+                "mods/vc-split/main.js",
+                "mods/vc-split/mod.json",
+                "mods/vc-split/split-model.js",
+                "mods/vc-split/split-sync.js",
+                "mods/vc-split/split-drag.js",
+            ):
+                self.assertIn(split_file, files)
+            self.assertIn(b"SplitDragController", files["mods/vc-side/agents.js"])
+            self.assertIn(b"agentItems", files["mods/vc-side/menus.js"])
             for mod in ("vc-tabs", "vc-side"):
                 self.assertIn(b".child(modeButton(t))", files[f"mods/{mod}/main.js"])
             for side in ("left", "right"):

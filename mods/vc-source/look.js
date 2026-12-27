@@ -8,6 +8,12 @@ export function isLight(t) {
   return 299 * (n >> 16) + 587 * ((n >> 8) & 255) + 114 * (n & 255) >= 128000;
 }
 
+function visit(node, fn) {
+  if (!node || typeof node !== "object") return;
+  fn(node);
+  for (const child of node.children ?? []) visit(child, fn);
+}
+
 function update(tree, findNode, state, target) {
   const main = findNode(tree, "main");
   if (!main?.content?.pane || !findNode(tree, "source-control")) return false;
@@ -18,7 +24,8 @@ function update(tree, findNode, state, target) {
   const image = state?.enabled && (light ? state.lightImage : state.image);
   const opacity = state?.terminalOpacity;
   const cached = /^backgrounds\/vc-bg-[a-f0-9]{32}\.(?:jpe?g|png|bmp|webp)$/;
-  if (cached.test(image) && Number.isFinite(opacity) && opacity >= 0 && opacity <= 1) {
+  const hasWall = cached.test(image) && Number.isFinite(opacity) && opacity >= 0 && opacity <= 1;
+  if (hasWall) {
     main.background = { image, fit: "cover" };
     main.content.pane.background = light ? "#f6f7fa00" : "#12131400";
     tree.terminal_opacity = opacity;
@@ -26,6 +33,11 @@ function update(tree, findNode, state, target) {
     main.background = main.content.pane.background = "background";
     tree.terminal_opacity = 1;
   }
+  visit(tree, node => {
+    if (typeof node.id !== "string" || !node.id.startsWith("vc-split-term-")) return;
+    if (hasWall) node.background = { image, fit: "cover" };
+    else if (cached.test(node.background?.image)) node.background = "background";
+  });
   return JSON.stringify(tree) !== before;
 }
 
