@@ -1,6 +1,7 @@
 """Install two layouts and their private mods into an initialized Herdr home."""
 
 import argparse
+import ctypes
 from datetime import datetime
 from functools import partial
 import hashlib
@@ -12,6 +13,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+import uuid
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,7 +25,7 @@ KEYS_FILE = "keys.json"
 KEYS_BACKUP = STATE + "/originals/keys.json"
 SMART_BINDINGS = {"ctrl-c": "vc-tabs.smart-copy"}
 COPY_BINDINGS = {
-    "ctrl-c": "terminal.copy",
+    "ctrl-c": "vc-tabs.copy-only",
     "ctrl-shift-c": {"command": "terminal.send_key", "args": {"keys": "ctrl-c"}},
 }
 PILLOW = "mods/vc-source/.pillow/"
@@ -104,7 +106,63 @@ def _package(home, dest, exe):
 
 
 def _read(path):
-    return path.read_bytes() if path.exists() else None
+    try:
+        return path.read_bytes() if path.exists() else None
+    except PermissionError as err:
+        if os.name == "nt":
+            raise PermissionError(
+                f"Access denied reading {path}. This usually happens after an elevated install "
+                f"with restricted Windows ACLs. Run `icacls \"{path.parent}\" /reset /T /C` "
+                "or re-run install.py once in an Administrator PowerShell."
+            ) from err
+        raise
+
+
+if os.name == "nt":
+    from ctypes import wintypes
+
+    _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _GetNamedSecurityInfoW = _advapi32.GetNamedSecurityInfoW
+    _GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    _GetNamedSecurityInfoW.restype = wintypes.DWORD
+    _GetSecurityDescriptorControl = _advapi32.GetSecurityDescriptorControl
+    _GetSecurityDescriptorControl.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(wintypes.WORD),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _GetSecurityDescriptorControl.restype = wintypes.BOOL
+    _LocalFree = _kernel32.LocalFree
+    _LocalFree.argtypes = [ctypes.c_void_p]
+    _LocalFree.restype = ctypes.c_void_p
+
+
+def _has_protected_dacl(path):
+    """Report whether an existing Windows file blocks inherited NTFS permissions."""
+    if os.name != "nt" or not path.exists():
+        return False
+    sd = ctypes.c_void_p()
+    rc = _GetNamedSecurityInfoW(str(path), 1, 4, None, None, None, None, ctypes.byref(sd))
+    if rc != 0 or not sd:
+        return False
+    try:
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        if not _GetSecurityDescriptorControl(sd, ctypes.byref(control), ctypes.byref(revision)):
+            return False
+        return bool(control.value & 0x1000)
+    finally:
+        _LocalFree(sd)
 
 
 def _digest(data):
@@ -320,6 +378,10 @@ def _plan_keys(home, saved_ctrl_c, target_mode, remove):
     terminal = data.get("terminal")
     if isinstance(terminal, dict) and saved_ctrl_c is not None and saved_ctrl_c.get("mode") == target_mode:
         if all(k in terminal and terminal[k] == val for k, val in bindings.items()) and set(managed) == set(bindings):
+            if current is not None and _has_protected_dacl(keys_path):
+                changes[keys_path] = current
+            if backup is not None and _has_protected_dacl(backup_path):
+                changes[backup_path] = backup
             return changes, saved_ctrl_c
 
     terminal = data.setdefault("terminal", {})
@@ -343,11 +405,13 @@ def _plan_keys(home, saved_ctrl_c, target_mode, remove):
         terminal[key] = val
 
     new_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    if current != new_bytes:
+    if current != new_bytes or (current is not None and _has_protected_dacl(keys_path)):
         changes[keys_path] = new_bytes
         applied_bytes = new_bytes
     else:
         applied_bytes = current
+    if backup is not None and backup_path not in changes and _has_protected_dacl(backup_path):
+        changes[backup_path] = backup
     applied_digest = None if was_dirty else _digest(applied_bytes)
     meta = {
         "mode": target_mode,
@@ -400,12 +464,18 @@ def _plan(home, old, files, previous, *, ctrl_c_meta=None, extra_changes=None):
             if key in old and digest == current_digest and not (
                     key.startswith("layouts/") and b"backgrounds/vc-bg-" in data and
                     b"backgrounds/vc-bg-" not in (current or b"")):
+                if current is not None and _has_protected_dacl(path):
+                    changes[path] = current  # Heal Windows ACL while preserving live layout edits.
+                if original is not None and backup not in changes and _has_protected_dacl(backup):
+                    changes[backup] = original
                 continue  # Preserve the wallpaper when no structural updates are required.
+            if original is not None and backup not in changes and _has_protected_dacl(backup):
+                changes[backup] = original
         else:
             data = original
             if original is not None:
                 changes[backup] = None
-        if current != data:
+        if current != data or (data is not None and _has_protected_dacl(path)):
             changes[path] = data
 
     if extra_changes:
@@ -416,34 +486,40 @@ def _plan(home, old, files, previous, *, ctrl_c_meta=None, extra_changes=None):
     if ctrl_c_meta is not None:
         manifest_data["ctrl_c"] = ctrl_c_meta
     content = json.dumps(manifest_data, indent=2, sort_keys=True).encode() if (managed or ctrl_c_meta) else None
-    if _read(manifest) != content:
+    if _read(manifest) != content or (content is not None and _has_protected_dacl(manifest)):
         changes[manifest] = content
     return changes
 
 
-def _write(path, data, scratch):
+def _write(path, data):
     if data is None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(exist_ok=True, parents=True)
-    scratch.write_bytes(data)
-    scratch.replace(path)
+    # Create the sibling temp file directly in path.parent so Windows NTFS
+    # inherits normal folder permissions instead of TemporaryDirectory's 0o700 DACL.
+    tmp = path.parent / f".vc-tmp-{os.getpid()}-{uuid.uuid4().hex}"
+    try:
+        with tmp.open("xb") as handle:
+            handle.write(data)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def _apply(home, work, changes, activate):
+def _apply(home, changes, activate):
     # Roll back files on write errors and rejected layout switches.
     before = {}
-    scratch = work / "pending"
     try:
         for path, data in changes.items():
             before[path] = _read(path)
-            _write(path, data, scratch)
+            _write(path, data)
         if activate:
             activate()
     except BaseException:
         for path, data in reversed(before.items()):
             if _read(path) == changes[path]:
-                _write(path, data, scratch)
+                _write(path, data)
         raise
     finally:
         for path in before:
@@ -511,7 +587,7 @@ def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=Fals
             target = "vc-" + (side or ("right" if active == "vc-right" else "left"))
             if not no_switch:
                 activate = partial(_switch, home, exe, target)
-        _apply(home, work, changes, activate)
+        _apply(home, changes, activate)
     for path in changes:
         if path.is_relative_to(home / STATE / "edits"):
             print(f"Saved customized layout: {path}")

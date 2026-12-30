@@ -3,12 +3,15 @@
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 import unittest
 from unittest.mock import patch
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import install
@@ -280,7 +283,7 @@ class InstallerTests(unittest.TestCase):
         # Switching smart -> copy -> smart restores ctrl-shift-c cleanly.
         install.deploy(self.home, ctrl_c="copy")
         term = json.loads(keys.read_bytes())["terminal"]
-        self.assertEqual(term["ctrl-c"], "terminal.copy")
+        self.assertEqual(term["ctrl-c"], "vc-tabs.copy-only")
         self.assertEqual(term["ctrl-shift-c"], {"command": "terminal.send_key", "args": {"keys": "ctrl-c"}})
         install.deploy(self.home, ctrl_c="smart")
         term = json.loads(keys.read_bytes())["terminal"]
@@ -384,6 +387,73 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(json.loads(self.layout.read_bytes()), split_layout)
             install.deploy(self.home, remove=True)
             self.assertFalse((self.home / install.STATE / "edits").exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows NTFS ACL test")
+    def test_windows_install_inherits_acl_and_heals_protected_files(self):
+        # Set up outside TemporaryDirectory() because Python 3.12+ creates it with 0o700.
+        root = Path(gettempdir()) / f"herdr-acl-{uuid.uuid4().hex}"
+        root.mkdir()
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        acl_home = (root / "home").resolve()
+        put(acl_home / "layouts/main.json", '{"keep":true}')
+        put(acl_home / "shared.json", '{"layout":"main"}')
+
+        with patch.object(self, "home", acl_home):
+            install.deploy(acl_home, no_switch=True)
+            for rel in (
+                "mods/vc-source/main.js",
+                "mods/vc-side/main.js",
+                "layouts/vc-left.json",
+                "themes/vc-dark.json",
+                install.MANIFEST,
+            ):
+                self.assertFalse(install._has_protected_dacl(acl_home / rel), rel)
+
+            main_js = acl_home / "mods/vc-source/main.js"
+            original_bytes = main_js.read_bytes()
+            with TemporaryDirectory(dir=acl_home) as temp:
+                broken = Path(temp) / "main.js"
+                broken.write_bytes(original_bytes)
+                broken.replace(main_js)
+            self.assertTrue(install._has_protected_dacl(main_js))
+
+            install.deploy(acl_home, no_switch=True)
+            self.assertFalse(install._has_protected_dacl(main_js))
+            self.assertEqual(main_js.read_bytes(), original_bytes)
+
+    def test_acl_heal_preserves_wallpaper_layout_edits(self):
+        layout = {"theme": "vc-dark", "root": {"children": [
+            {"id": "main", "background": "border", "content": {"pane": {"background": "body"}}}
+        ]}}
+
+        def build(home, dest):
+            self.build(home, dest)
+            put(dest / "layouts/vc-left.json", json.dumps(layout))
+
+        written = []
+        real_write = install._write
+
+        def spy_write(path, data):
+            written.append(path)
+            return real_write(path, data)
+
+        with patch.object(install, "_build", build):
+            install.deploy(self.home, no_switch=True)
+            edited = json.loads(self.layout.read_bytes())
+            edited["theme"] = "vc-light"
+            edited["terminal_opacity"] = 0
+            main = edited["root"]["children"][0]
+            main["background"] = {"image": "backgrounds/abc.jpg"}
+            main["content"]["pane"].pop("background")
+            edited_bytes = json.dumps(edited, indent=4).encode("utf-8")
+            self.layout.write_bytes(edited_bytes)
+
+            with patch.object(install, "_has_protected_dacl", side_effect=lambda p: p == self.layout), \
+                    patch.object(install, "_write", side_effect=spy_write):
+                install.deploy(self.home, no_switch=True)
+
+            self.assertIn(self.layout, written)
+            self.assertEqual(self.layout.read_bytes(), edited_bytes)
 
 
 if __name__ == "__main__":

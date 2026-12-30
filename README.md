@@ -37,7 +37,7 @@ python scripts/install.py
 
 ```powershell
 python scripts/install.py --ctrl-c smart   # 推荐：有选区时复制并清除选区，无选区时发送 Ctrl+C 中断
-python scripts/install.py --ctrl-c copy    # 互换：Ctrl+C 固定复制，Ctrl+Shift+C 发送 Ctrl+C 中断
+python scripts/install.py --ctrl-c copy    # 仅复制：Ctrl+C 仅复制（无选区时也不中断会话），Ctrl+Shift+C 发送 Ctrl+C 中断
 python scripts/install.py --ctrl-c off     # 还原 keys.json 中的相关快捷键
 ```
 

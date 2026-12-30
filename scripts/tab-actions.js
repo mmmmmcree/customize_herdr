@@ -25,6 +25,16 @@ export function smartCopy(focus = focused(), runCmd = run) {
   return false;
 }
 
+export function copyOnly(focus = focused(), runCmd = run) {
+  if (!focus?.terminal && !focus?.shown) return false;
+  if (focus.selection) {
+    runCmd("terminal.copy");
+    runCmd("terminal.clear_selection");
+    return true;
+  }
+  return false;
+}
+
 function startCodex(resume) {
   const space = spaces().find(s => s.active);
   if (!space || space.machine || settings().wsl || window()?.platform !== "windows") {
@@ -38,6 +48,7 @@ function startCodex(resume) {
 function errorTitle(cmd) {
   if (cmd === "toggle-theme") return "切换主题失败";
   if (cmd === "smart-copy") return "智能复制失败";
+  if (cmd === "copy-only") return "复制失败";
   if (cmd.startsWith("split-")) return "工作区分屏失败";
   return "打开 Codex 失败";
 }
@@ -50,6 +61,8 @@ export async function listen() {
         startCodex(cmd === "codex-resume");
       } else if (cmd === "smart-copy") {
         smartCopy();
+      } else if (cmd === "copy-only") {
+        copyOnly();
       } else if (cmd === "split-pick-right" || cmd === "split-pick-down") {
         openOverlay({
           mod: "vc-split",

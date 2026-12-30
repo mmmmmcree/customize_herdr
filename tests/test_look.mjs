@@ -104,6 +104,28 @@ test("smart-copy copies and clears when selected, sends ctrl-c otherwise, and ig
   assert.deepEqual(h.calls, []);
 });
 
+test("copy-only copies and clears when selected, never sends ctrl-c when unselected, and ignores non-terminals", async () => {
+  const h = createHost();
+  h.focus = { terminal: "t1", shown: null, selection: { start: { row: 0, col: 0 }, end: { row: 0, col: 3 } } };
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
+
+  h.calls.length = 0;
+  h.focus = { terminal: "t1", shown: null, selection: null };
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, []);
+
+  h.calls.length = 0;
+  h.focus = { terminal: null, shown: "t9", selection: { start: { row: 1, col: 0 }, end: { row: 1, col: 2 } } };
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
+
+  h.calls.length = 0;
+  h.focus = { terminal: null, shown: null, selection: null };
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, []);
+});
+
 test("workspace split palette commands open picker overlays or close all splits", async () => {
   const h = createHost();
   await h.send("split-pick-right", "split-pick-down", "split-close-all");
