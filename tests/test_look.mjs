@@ -15,6 +15,8 @@ const api = url(`
   export const nextCommand = async () => globalThis.host.next();
   export const focused = () => globalThis.host.focus ?? {cwd: "project with spaces"};
   export const spaces = () => [{id:"s1", active:true, machine:globalThis.host.machine}];
+  export const terminals = () => globalThis.host.terminals ?? [];
+  export const terminalRows = (...args) => globalThis.host.rows?.(...args) ?? null;
   export const settings = () => ({});
   export const window = () => ({platform:"windows"});
   export const layout = () => globalThis.host.layout("left");
@@ -42,7 +44,7 @@ const initial = {theme:"vc-dark", children:[
 
 function createHost() {
   return globalThis.host = {
-    calls: [], messages: [], writes: [], overlays: [], focus: undefined,
+    calls: [], messages: [], writes: [], overlays: [], terminals: [], focus: undefined, rows: null,
     files: new Map(["left", "right"].map(side => [home(side), JSON.stringify(initial)])),
     layout(side) { return JSON.parse(this.files.get(home(side))); },
     write(path, data, expected) {
@@ -90,6 +92,13 @@ test("smart-copy copies and clears when selected, sends ctrl-c otherwise, and ig
 
   h.calls.length = 0;
   h.focus = { terminal: "t1", shown: null, selection: null };
+  h.terminals = [{ address: "t1", selection: { start: { row: 0, col: 0 }, end: { row: 0, col: 4 } } }];
+  await h.send("smart-copy");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
+
+  h.calls.length = 0;
+  h.terminals = [];
+  h.focus = { terminal: "t1", shown: null, selection: null };
   await h.send("smart-copy");
   assert.deepEqual(h.calls, [["terminal.send_key", { keys: "ctrl-c" }]]);
 
@@ -113,7 +122,7 @@ test("copy-only copies and clears when selected, never sends ctrl-c when unselec
   h.calls.length = 0;
   h.focus = { terminal: "t1", shown: null, selection: null };
   await h.send("copy-only");
-  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
 
   h.calls.length = 0;
   h.focus = { terminal: null, shown: "t9", selection: { start: { row: 1, col: 0 }, end: { row: 1, col: 2 } } };
@@ -124,6 +133,49 @@ test("copy-only copies and clears when selected, never sends ctrl-c when unselec
   h.focus = { terminal: null, shown: null, selection: null };
   await h.send("copy-only");
   assert.deepEqual(h.calls, []);
+});
+
+test("copy-only forwards ctrl-c only for Codex selection prompts without native selection", async () => {
+  const mkRows = lines => ({
+    total: 40,
+    rows: lines.map(text => ({ cells: [...text].map(ch => ({ text: ch, wide: false })), wrapped: false })),
+  });
+  const h = createHost();
+  h.focus = { terminal: "t1", shown: null, selection: null };
+  h.terminals = [{ address: "t1", program: { key: "codex" } }];
+  h.rows = (addr, from, count) => {
+    assert.equal(addr, "t1");
+    assert.deepEqual([from, count], from === 0 ? [0, 1] : [16, 24]);
+    return mkRows(["foo", "esc) copy · enter copy & follow · esc clear"]);
+  };
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, [["terminal.send_key", { keys: "ctrl-c" }]]);
+
+  h.calls.length = 0;
+  h.terminals = [{ address: "t1", report: { app: "codex" } }];
+  h.rows = () => mkRows(["enter copy+↓ · esc"]);
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, [["terminal.send_key", { keys: "ctrl-c" }]]);
+
+  // Native Shift+drag selection wins over Codex prompt.
+  h.calls.length = 0;
+  h.focus = { terminal: "t1", shown: null, selection: { start: { row: 1, col: 0 }, end: { row: 1, col: 4 } } };
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
+
+  // Prose containing similar words mid-line does not send ctrl-c.
+  h.calls.length = 0;
+  h.focus = { terminal: "t1", shown: null, selection: null };
+  h.rows = () => mkRows(["You can press enter copy & follow · esc clear inside docs."]);
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
+
+  // Non-Codex terminals never receive ctrl-c from copy-only.
+  h.calls.length = 0;
+  h.terminals = [{ address: "t1", program: { key: "claude" } }];
+  h.rows = () => mkRows(["enter copy & follow · esc clear"]);
+  await h.send("copy-only");
+  assert.deepEqual(h.calls, [["terminal.copy"], ["terminal.clear_selection"]]);
 });
 
 test("workspace split palette commands open picker overlays or close all splits", async () => {
@@ -160,8 +212,9 @@ test("adaptive Codex launch is opt-in and always leaves the old terminal untouch
     assert.equal(options.space, "s1");
     const script = options.argv.at(-1);
     assert.match(script, /FORCE_COLOR='1'/);
+    assert.match(script, /--no-daemon -c tui\.copy_on_select=always -c tui\.copy_on_select_clear_selection=true/);
     assert.equal(script.endsWith(" resume"), i === 1);
-    assert.doesNotMatch(script, /--last|project with spaces/);
+    assert.doesNotMatch(script, /"| --last|project with spaces/);
   }
   h.machine = "remote";
   await h.send("codex-resume");

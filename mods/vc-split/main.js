@@ -292,7 +292,11 @@ export default class WorkspaceSplit extends View {
       const alive = allPanes.some(pn => pn.terminal === p.terminal)
         || terminals().some(tm => tm.address === p.terminal);
       if (!alive) {
-        this.runReconcile(() => replaceSlotWithSpace({ slotId: p.slot, spaceId: space.id, pinMode: "workspace" }));
+        if (pinMode === "terminal") {
+          this.runReconcile(() => closeWorkspaceSplit(p.slot));
+        } else {
+          this.runReconcile(() => replaceSlotWithSpace({ slotId: p.slot, spaceId: space.id, pinMode: "workspace" }));
+        }
       }
     }
   }
@@ -370,11 +374,20 @@ export default class WorkspaceSplit extends View {
           const paneIdx = active ? tabPanes.findIndex(pn => pn.terminal === p.terminal) : -1;
           const label = tabLabel(tab, lead)
             + (active && tabPanes.length > 1 && paneIdx >= 0 ? ` ${paneIdx + 1}/${tabPanes.length}` : "");
-          return h_flex().id(`vc-split-tab-${slotId}-${tab.id}`).h(20).px(6).gap(4)
+          return h_flex().id(`vc-split-tab-${slotId}-${tab.id}`).h(20).pl(6).pr(3).gap(4)
             .flex_none().items_center().rounded(4).cursor_pointer()
             .when(active, el => el.bg(t.selected).text_color(t.foreground).font_medium())
             .when(!active, el => el.text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_mouse_down("middle", (_e, cx) => {
+              cx.stop_propagation();
+              run("tab.close", { id: tab.id });
+            })
+            .on_mouse_down("right", (_e, cx) => {
+              cx.stop_propagation();
+              if (!space) return;
+              openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: tab.id, space: space.id } } });
+            })
             .on_click((_e, cx) => {
               cx.stop_propagation();
               if (!p.slot || !space) return;
@@ -388,7 +401,17 @@ export default class WorkspaceSplit extends View {
                 terminal: nextPane?.terminal ?? null,
               }).catch(() => {});
             })
-            .child(div().max_w(110).truncate().child(label));
+            .child(div().max_w(110).truncate().child(label))
+            .child(h_flex().id(`vc-split-tab-close-${slotId}-${tab.id}`).size(15).flex_none()
+              .items_center().justify_center().rounded(3)
+              .text_color(t.dim).hover(s => s.bg(t.raised).text_color(t.foreground)).cursor_pointer()
+              .tooltip("关闭标签页").accessibility_label("关闭标签页")
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => {
+                cx.stop_propagation();
+                run("tab.close", { id: tab.id });
+              })
+              .child(svg("mods/pane/close.svg").size(10.5)));
         })))
       .when(Boolean(space), el => el.child(this.actionButton(
         t, `vc-split-add-${slotId}`, "mods/workspace-chrome/plus.svg", "在此工作区新建标签页",

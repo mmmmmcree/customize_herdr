@@ -1,22 +1,52 @@
 import {
-  focused, layout, nextCommand, notify, openOverlay, run, settings, spaces, theme, window,
+  focused, layout, nextCommand, notify, openOverlay, run, settings, spaces, terminalRows, terminals, theme, window,
 } from "herdr";
 import { isLight, syncLook } from "./look.js";
 import { findNode } from "./sidebar.js";
 import { closeAllWorkspaceSplits } from "./split-sync.js";
+
+const CODEX_COPY_FLAGS = "-c tui.copy_on_select=always -c tui.copy_on_select_clear_selection=true";
+const CODEX_SELECTION_PROMPTS = [
+  /(?:^|[\s)·•])enter copy & follow\s*·\s*esc clear$/,
+  /^enter copy\+↓\s*·\s*esc$/,
+];
 
 // Windows Codex samples the terminal background at startup. The optional
 // ANSI-16 launch leaves the composer on the live terminal background instead.
 // Use a child shell so no environment or program defaults are changed.
 export function codexArgs(resume) {
   const script = "$env:FORCE_COLOR='1'; $exe = Get-Command codex -CommandType Application -ErrorAction Stop | " +
-    "Select-Object -First 1; & $exe.Source --no-daemon" + (resume ? " resume" : "");
+    `Select-Object -First 1; & $exe.Source --no-daemon ${CODEX_COPY_FLAGS}` + (resume ? " resume" : "");
   return ["powershell.exe", "-NoLogo", "-NoProfile", "-Command", script];
 }
 
-export function smartCopy(focus = focused(), runCmd = run) {
+function isCodexTerminal(term) {
+  return Boolean(term && (term.program?.key === "codex" || term.report?.app === "codex"));
+}
+
+function hasCodexSelectionPrompt(target, readRows = terminalRows) {
+  try {
+    const probe = readRows(target, 0, 1);
+    if (!probe || !probe.total) return false;
+    const count = Math.min(probe.total, 24);
+    const from = Math.max(0, probe.total - count);
+    const view = readRows(target, from, count);
+    return (view?.rows ?? []).some((row) => {
+      const line = (row.cells ?? []).map(cell => cell.text ?? "").join("").trim();
+      return CODEX_SELECTION_PROMPTS.some(pattern => pattern.test(line));
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function smartCopy(focus = focused(), runCmd = run, allTerminals = terminals) {
   if (!focus?.terminal && !focus?.shown) return false;
-  if (focus.selection) {
+  const target = focus.shown || focus.terminal;
+  const hasSelection = Boolean(
+    focus.selection || allTerminals().find(term => term.address === target)?.selection,
+  );
+  if (hasSelection) {
     runCmd("terminal.copy");
     runCmd("terminal.clear_selection");
     return true;
@@ -25,14 +55,23 @@ export function smartCopy(focus = focused(), runCmd = run) {
   return false;
 }
 
-export function copyOnly(focus = focused(), runCmd = run) {
+export function copyOnly(
+  focus = focused(),
+  runCmd = run,
+  allTerminals = terminals,
+  readRows = terminalRows,
+) {
   if (!focus?.terminal && !focus?.shown) return false;
-  if (focus.selection) {
-    runCmd("terminal.copy");
-    runCmd("terminal.clear_selection");
+  const target = focus.shown || focus.terminal;
+  const term = allTerminals().find(item => item.address === target);
+  const hasNativeSelection = Boolean(focus.selection || term?.selection);
+  if (!hasNativeSelection && isCodexTerminal(term) && hasCodexSelectionPrompt(target, readRows)) {
+    runCmd("terminal.send_key", { keys: "ctrl-c" });
     return true;
   }
-  return false;
+  runCmd("terminal.copy");
+  runCmd("terminal.clear_selection");
+  return true;
 }
 
 function startCodex(resume) {

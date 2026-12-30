@@ -23,11 +23,21 @@ STATE = ".customize-herdr"
 MANIFEST = STATE + "/manifest.json"
 KEYS_FILE = "keys.json"
 KEYS_BACKUP = STATE + "/originals/keys.json"
+PROGRAMS_FILE = "programs.json"
+PROGRAMS_BACKUP = STATE + "/originals/programs.json"
 SMART_BINDINGS = {"ctrl-c": "vc-tabs.smart-copy"}
 COPY_BINDINGS = {
     "ctrl-c": "vc-tabs.copy-only",
     "ctrl-shift-c": {"command": "terminal.send_key", "args": {"keys": "ctrl-c"}},
 }
+CODEX_COPY_RUN = [
+    "codex",
+    "--no-daemon",
+    "-c",
+    "tui.copy_on_select=always",
+    "-c",
+    "tui.copy_on_select_clear_selection=true",
+]
 PILLOW = "mods/vc-source/.pillow/"
 PILLOW_CHECK = """
 import io, sys
@@ -424,7 +434,163 @@ def _plan_keys(home, saved_ctrl_c, target_mode, remove):
     return changes, meta
 
 
-def _plan(home, old, files, previous, *, ctrl_c_meta=None, extra_changes=None):
+def _load_programs_object(path, data):
+    if data is None:
+        return {}
+    parsed = json.loads(data)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    programs = parsed.get("programs")
+    if programs is not None:
+        if not isinstance(programs, dict):
+            raise ValueError(f"Expected 'programs' object in {path}")
+        codex = programs.get("codex")
+        if codex is not None and not isinstance(codex, dict):
+            raise ValueError(f"Expected 'programs.codex' object in {path}")
+    return parsed
+
+
+def _restore_managed_programs(data, meta):
+    programs = data.get("programs")
+    if not isinstance(programs, dict):
+        return False
+    codex = programs.get("codex")
+    if not isinstance(codex, dict) or codex.get("run") != meta.get("applied_run"):
+        return False
+    if meta.get("prev_run_present"):
+        codex["run"] = meta["prev_run"]
+    else:
+        codex.pop("run", None)
+    if meta.get("created_codex") and codex == {}:
+        programs.pop("codex", None)
+    if meta.get("created_programs") and programs == {}:
+        data.pop("programs", None)
+    return True
+
+
+def _plan_programs(home, saved_codex_copy, target_mode, explicit, remove, keep_opt_out):
+    programs_path = _path(home, PROGRAMS_FILE)
+    backup_path = _path(home, PROGRAMS_BACKUP)
+    current = _read(programs_path)
+    backup = _read(backup_path)
+    changes = {}
+
+    if saved_codex_copy is not None and (
+        not isinstance(saved_codex_copy, dict)
+        or saved_codex_copy.get("mode") not in ("on", "off")
+    ):
+        raise ValueError("Unsupported codex_copy metadata in manifest.")
+
+    active_saved = (
+        saved_codex_copy
+        if isinstance(saved_codex_copy, dict) and saved_codex_copy.get("mode") == "on"
+        else None
+    )
+
+    if remove or target_mode == "off":
+        next_meta = {"mode": "off", "explicit": True} if (not remove and keep_opt_out) else None
+        if active_saved is None:
+            return changes, next_meta
+        if active_saved["had_file"]:
+            if _digest(backup) != active_saved["original_digest"]:
+                raise ValueError(f"Missing or modified backup: {backup_path}")
+        elif backup is not None:
+            raise ValueError(f"Unexpected backup file: {backup_path}")
+        if current is not None:
+            applied_digest = active_saved.get("applied_digest")
+            if applied_digest is not None and _digest(current) == applied_digest:
+                changes[programs_path] = backup if active_saved["had_file"] else None
+            else:
+                data = _load_programs_object(programs_path, current)
+                if _restore_managed_programs(data, active_saved):
+                    if not active_saved["had_file"] and data == {}:
+                        changes[programs_path] = None
+                    else:
+                        restored = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+                        if restored != current:
+                            changes[programs_path] = restored
+        if backup is not None:
+            changes[backup_path] = None
+        return changes, next_meta
+
+    data = _load_programs_object(programs_path, current)
+    if active_saved is None:
+        if backup is not None:
+            raise ValueError(f"Untracked backup already exists: {backup_path}")
+        had_file = current is not None
+        original_digest = _digest(current)
+        programs_obj = data.get("programs")
+        created_programs = not isinstance(programs_obj, dict)
+        codex_obj = programs_obj.get("codex") if isinstance(programs_obj, dict) else None
+        created_codex = not isinstance(codex_obj, dict)
+        prev_run_present = isinstance(codex_obj, dict) and "run" in codex_obj
+        prev_run = codex_obj.get("run") if prev_run_present else None
+        was_dirty = False
+        if had_file:
+            changes[backup_path] = current
+    else:
+        if active_saved["had_file"]:
+            if _digest(backup) != active_saved["original_digest"]:
+                raise ValueError(f"Missing or modified backup: {backup_path}")
+        elif backup is not None:
+            raise ValueError(f"Unexpected backup file: {backup_path}")
+        had_file = active_saved["had_file"]
+        original_digest = active_saved["original_digest"]
+        created_programs = bool(active_saved.get("created_programs"))
+        created_codex = bool(active_saved.get("created_codex"))
+        prev_run_present = bool(active_saved.get("prev_run_present"))
+        prev_run = active_saved.get("prev_run")
+        prev_applied = active_saved.get("applied_digest")
+        was_dirty = prev_applied is None or _digest(current) != prev_applied
+
+    programs_obj = data.get("programs")
+    codex_obj = programs_obj.get("codex") if isinstance(programs_obj, dict) else None
+    if (
+        active_saved is not None
+        and isinstance(codex_obj, dict)
+        and active_saved.get("applied_run") == list(CODEX_COPY_RUN)
+        and codex_obj.get("run") == list(CODEX_COPY_RUN)
+    ):
+        if current is not None and _has_protected_dacl(programs_path):
+            changes[programs_path] = current
+        if backup is not None and _has_protected_dacl(backup_path):
+            changes[backup_path] = backup
+        if bool(active_saved.get("explicit")) == bool(explicit):
+            return changes, active_saved
+        return changes, {
+            **active_saved,
+            "explicit": bool(explicit),
+            "applied_digest": None if was_dirty else _digest(current),
+        }
+
+    programs_obj = data.setdefault("programs", {})
+    codex_obj = programs_obj.setdefault("codex", {})
+    codex_obj["run"] = list(CODEX_COPY_RUN)
+    new_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if current != new_bytes or (current is not None and _has_protected_dacl(programs_path)):
+        changes[programs_path] = new_bytes
+        applied_bytes = new_bytes
+    else:
+        applied_bytes = current
+    if backup is not None and backup_path not in changes and _has_protected_dacl(backup_path):
+        changes[backup_path] = backup
+    applied_digest = None if was_dirty else _digest(applied_bytes)
+    meta = {
+        "mode": "on",
+        "explicit": bool(explicit),
+        "had_file": had_file,
+        "original_digest": original_digest,
+        "applied_digest": applied_digest,
+        "created_programs": created_programs,
+        "created_codex": created_codex,
+        "prev_run_present": prev_run_present,
+        "prev_run": prev_run,
+        "applied_run": list(CODEX_COPY_RUN),
+    }
+    return changes, meta
+
+
+def _plan(home, old, files, previous, *, ctrl_c_meta=None, codex_copy_meta=None, extra_changes=None):
     """Write only changed files. Keep the pre-install copy across upgrades."""
     changes = {}
     managed = {}
@@ -485,7 +651,13 @@ def _plan(home, old, files, previous, *, ctrl_c_meta=None, extra_changes=None):
     manifest_data = {"version": 1, "previous": previous, "files": managed}
     if ctrl_c_meta is not None:
         manifest_data["ctrl_c"] = ctrl_c_meta
-    content = json.dumps(manifest_data, indent=2, sort_keys=True).encode() if (managed or ctrl_c_meta) else None
+    if codex_copy_meta is not None:
+        manifest_data["codex_copy"] = codex_copy_meta
+    content = (
+        json.dumps(manifest_data, indent=2, sort_keys=True).encode()
+        if (managed or ctrl_c_meta or codex_copy_meta)
+        else None
+    )
     if _read(manifest) != content or (content is not None and _has_protected_dacl(manifest)):
         changes[manifest] = content
     return changes
@@ -532,7 +704,16 @@ def _apply(home, changes, activate):
                 parent = parent.parent
 
 
-def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=False, ctrl_c=None):
+def deploy(
+    home: Path,
+    *,
+    remove=False,
+    side=None,
+    no_switch=False,
+    offline=False,
+    ctrl_c=None,
+    codex_copy=None,
+):
     home = home.expanduser().resolve()
     if not (home / "layouts/main.json").is_file():
         raise ValueError(f"Missing {home / 'layouts/main.json'}. Start Herdr once first.")
@@ -545,6 +726,8 @@ def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=Fals
         raise ValueError("Add herdr-app to PATH or pass --no-switch for an offline installation.")
     if not remove and ctrl_c is not None and ctrl_c not in ("smart", "copy", "off"):
         raise ValueError(f"Unsupported --ctrl-c mode: {ctrl_c}")
+    if not remove and codex_copy is not None and codex_copy not in ("on", "off"):
+        raise ValueError(f"Unsupported --codex-copy mode: {codex_copy}")
     with TemporaryDirectory(dir=home, prefix=".vc-stage-") as temp:
         work = Path(temp)
         files = {} if remove else _package(home, work / "bundle", exe)
@@ -571,11 +754,57 @@ def deploy(home: Path, *, remove=False, side=None, no_switch=False, offline=Fals
             effective_ctrl_c = saved_ctrl_c["mode"]
         else:
             effective_ctrl_c = "off"
+        saved_codex_copy = saved.get("codex_copy")
+        if remove:
+            effective_codex_copy, codex_copy_explicit, keep_opt_out = "off", False, False
+        elif codex_copy == "on":
+            effective_codex_copy, codex_copy_explicit, keep_opt_out = "on", True, False
+        elif codex_copy == "off":
+            effective_codex_copy, codex_copy_explicit, keep_opt_out = (
+                "off",
+                True,
+                effective_ctrl_c in ("smart", "copy"),
+            )
+        elif (
+            isinstance(saved_codex_copy, dict)
+            and saved_codex_copy.get("mode") == "off"
+            and saved_codex_copy.get("explicit")
+        ):
+            effective_codex_copy, codex_copy_explicit, keep_opt_out = (
+                "off",
+                True,
+                effective_ctrl_c in ("smart", "copy"),
+            )
+        elif (
+            isinstance(saved_codex_copy, dict)
+            and saved_codex_copy.get("mode") == "on"
+            and saved_codex_copy.get("explicit")
+        ):
+            effective_codex_copy, codex_copy_explicit, keep_opt_out = "on", True, False
+        elif effective_ctrl_c in ("smart", "copy"):
+            effective_codex_copy, codex_copy_explicit, keep_opt_out = "on", False, False
+        else:
+            effective_codex_copy, codex_copy_explicit, keep_opt_out = "off", False, False
         if not remove:
             files.update(_pillow_files(home, work, saved["files"], offline))
         keys_changes, ctrl_c_meta = _plan_keys(home, saved_ctrl_c, effective_ctrl_c, remove)
-        changes = _plan(home, saved["files"], files, saved["previous"],
-                        ctrl_c_meta=ctrl_c_meta, extra_changes=keys_changes)
+        programs_changes, codex_copy_meta = _plan_programs(
+            home,
+            saved_codex_copy,
+            effective_codex_copy,
+            codex_copy_explicit,
+            remove,
+            keep_opt_out,
+        )
+        changes = _plan(
+            home,
+            saved["files"],
+            files,
+            saved["previous"],
+            ctrl_c_meta=ctrl_c_meta,
+            codex_copy_meta=codex_copy_meta,
+            extra_changes={**keys_changes, **programs_changes},
+        )
         activate = None
         if remove:
             if not no_switch and active in LAYOUTS:
@@ -611,6 +840,12 @@ def main(remove=False):
             choices=("smart", "copy", "off"),
             default=None,
             help="Windows/Linux Ctrl+C mode: smart (copy when selected, interrupt otherwise), copy, or off",
+        )
+        parser.add_argument(
+            "--codex-copy",
+            choices=("on", "off"),
+            default=None,
+            help="Inject Codex copy_on_select launch flags into Herdr's programs.json (auto-enabled with --ctrl-c smart/copy)",
         )
     try:
         deploy(remove=remove, **vars(parser.parse_args()))

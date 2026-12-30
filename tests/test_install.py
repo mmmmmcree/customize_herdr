@@ -421,6 +421,122 @@ class InstallerTests(unittest.TestCase):
             self.assertFalse(install._has_protected_dacl(main_js))
             self.assertEqual(main_js.read_bytes(), original_bytes)
 
+            install.deploy(acl_home, no_switch=True, ctrl_c="copy")
+            programs = acl_home / install.PROGRAMS_FILE
+            self.assertTrue(programs.is_file())
+            self.assertFalse(install._has_protected_dacl(programs))
+            self.assertFalse(install._has_protected_dacl(acl_home / install.KEYS_FILE))
+            prog_bytes = programs.read_bytes()
+            with TemporaryDirectory(dir=acl_home) as temp:
+                broken = Path(temp) / "programs.json"
+                broken.write_bytes(prog_bytes)
+                broken.replace(programs)
+            self.assertTrue(install._has_protected_dacl(programs))
+            install.deploy(acl_home, no_switch=True)
+            self.assertFalse(install._has_protected_dacl(programs))
+            self.assertEqual(programs.read_bytes(), prog_bytes)
+
+    def test_codex_copy_auto_tracks_ctrl_c_and_cleans_up(self):
+        programs = self.home / install.PROGRAMS_FILE
+        backup = self.home / install.PROGRAMS_BACKUP
+        install.deploy(self.home)
+        self.assertFalse(programs.exists())
+        install.deploy(self.home, ctrl_c="copy")
+        self.assertTrue(programs.exists())
+        self.assertFalse(backup.exists())
+        self.assertEqual(json.loads(programs.read_bytes())["programs"]["codex"]["run"], install.CODEX_COPY_RUN)
+        install.deploy(self.home)
+        self.assertEqual(json.loads(programs.read_bytes())["programs"]["codex"]["run"], install.CODEX_COPY_RUN)
+        install.deploy(self.home, ctrl_c="off")
+        self.assertFalse(programs.exists())
+        install.deploy(self.home, ctrl_c="smart")
+        self.assertTrue(programs.exists())
+        install.deploy(self.home, remove=True)
+        self.assertFalse(programs.exists())
+
+    def test_codex_copy_preserves_and_restores_existing_programs_json(self):
+        programs = self.home / install.PROGRAMS_FILE
+        original = (
+            '{\n'
+            '    "programs": {\n'
+            '        "claude": {\n'
+            '            "run": ["my-claude"]\n'
+            '        },\n'
+            '        "codex": {\n'
+            '            "name": "Codex CLI",\n'
+            '            "run": ["my-codex"]\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+        )
+        put(programs, original)
+        install.deploy(self.home, ctrl_c="copy")
+        data = json.loads(programs.read_bytes())
+        self.assertEqual(data["programs"]["claude"]["run"], ["my-claude"])
+        self.assertEqual(data["programs"]["codex"]["name"], "Codex CLI")
+        self.assertEqual(data["programs"]["codex"]["run"], install.CODEX_COPY_RUN)
+        # Unmodified uninstall restores byte-for-byte.
+        install.deploy(self.home, ctrl_c="off")
+        self.assertEqual(programs.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.home / install.PROGRAMS_BACKUP).exists())
+        # Modified unrelated entries are preserved across surgical restore.
+        install.deploy(self.home, ctrl_c="copy")
+        edited = json.loads(programs.read_bytes())
+        edited["programs"]["gemini"] = {"run": ["gemini"]}
+        put(programs, json.dumps(edited, indent=2) + "\n")
+        install.deploy(self.home, remove=True)
+        final = json.loads(programs.read_bytes())
+        self.assertEqual(final["programs"]["claude"]["run"], ["my-claude"])
+        self.assertEqual(final["programs"]["gemini"]["run"], ["gemini"])
+        self.assertEqual(final["programs"]["codex"]["run"], ["my-codex"])
+        self.assertFalse((self.home / install.PROGRAMS_BACKUP).exists())
+        # User custom codex.run override is not clobbered on uninstall.
+        put(programs, original)
+        install.deploy(self.home, ctrl_c="copy")
+        custom = json.loads(programs.read_bytes())
+        custom["programs"]["codex"]["run"] = ["user-codex"]
+        custom_text = json.dumps(custom, indent=4) + "\n"
+        put(programs, custom_text)
+        install.deploy(self.home, remove=True)
+        self.assertEqual(programs.read_text(encoding="utf-8"), custom_text)
+
+    def test_codex_copy_explicit_on_and_off_override_ctrl_c(self):
+        programs = self.home / install.PROGRAMS_FILE
+        keys = self.home / install.KEYS_FILE
+        # Opt-out persists across upgrades while ctrl-c stays active.
+        install.deploy(self.home, ctrl_c="copy", codex_copy="off")
+        self.assertEqual(json.loads(keys.read_bytes())["terminal"]["ctrl-c"], "vc-tabs.copy-only")
+        self.assertFalse(programs.exists())
+        install.deploy(self.home)
+        install.deploy(self.home, ctrl_c="smart")
+        self.assertFalse(programs.exists())
+        # Disabling ctrl-c clears opt-out so future ctrl-c re-enables default codex copy.
+        install.deploy(self.home, ctrl_c="off")
+        install.deploy(self.home, ctrl_c="copy")
+        self.assertTrue(programs.exists())
+        install.deploy(self.home, ctrl_c="off")
+        # Standalone explicit opt-in survives ctrl-c toggles (including macOS) until --codex-copy off or remove.
+        with patch.object(install.sys, "platform", "darwin"):
+            install.deploy(self.home, codex_copy="on")
+        self.assertTrue(programs.exists())
+        install.deploy(self.home, ctrl_c="copy")
+        install.deploy(self.home, ctrl_c="off")
+        self.assertTrue(programs.exists())
+        install.deploy(self.home, codex_copy="off")
+        self.assertFalse(programs.exists())
+        install.deploy(self.home, codex_copy="on")
+        install.deploy(self.home, remove=True)
+        self.assertFalse(programs.exists())
+
+    def test_codex_copy_rolls_back_on_rejected_switch(self):
+        programs = self.home / install.PROGRAMS_FILE
+        put(programs, '{"programs":{"claude":{"run":["claude"]}}}\n')
+        before = snapshot(self.home)
+        with patch.object(install, "_switch", side_effect=RuntimeError("rejected")):
+            with self.assertRaisesRegex(RuntimeError, "rejected"):
+                install.deploy(self.home, codex_copy="on")
+        self.assertEqual(snapshot(self.home), before)
+
     def test_acl_heal_preserves_wallpaper_layout_edits(self):
         layout = {"theme": "vc-dark", "root": {"children": [
             {"id": "main", "background": "border", "content": {"pane": {"background": "body"}}}

@@ -39,11 +39,12 @@ python scripts/install.py
 python scripts/install.py --ctrl-c smart   # 推荐：有选区时复制并清除选区，无选区时发送 Ctrl+C 中断
 python scripts/install.py --ctrl-c copy    # 仅复制：Ctrl+C 仅复制（无选区时也不中断会话），Ctrl+Shift+C 发送 Ctrl+C 中断
 python scripts/install.py --ctrl-c off     # 还原 keys.json 中的相关快捷键
+python scripts/install.py --codex-copy off # 可选：仅关闭 Herdr 的 programs.json Codex 启动参数注入
 ```
 
 - 升级安装时未传 `--ctrl-c` 会保留当前模式；卸载时自动恢复原文件（若之后还手动改过其他快捷键，则只精准还原由本工具管理的绑定）。
-- 在 `agy`、Codex 等接管鼠标的 TUI 程序中，请先按住 `Shift` 拖拽选中文本，再按 `Ctrl+C` 复制。
-- macOS 本身已区分 `Cmd+C` 与 `Ctrl+C`，安装器会自动跳过该参数，不修改 `keys.json`。
+- 启用 `--ctrl-c smart/copy` 时（也可通过 `--codex-copy on|off` 单独开关），安装器会仅在 Herdr 的 `programs.json` 中为新启动的 Codex 注入 `tui.copy_on_select=always` 与 `tui.copy_on_select_clear_selection=true`（明暗自适应启动器同样携带，不修改 `~/.codex/config.toml`）；在 Codex 仍保留全屏 TUI 与鼠标能力的前提下，直接鼠标拖选松手即复制，对于手敲或既有 Codex 会话，`copy-only` 也会在检测到 Codex 选区提示栏时透传 `Ctrl+C` 复制（任何时候仍可通过 `Shift` + 拖拽拉出 Herdr 原生选区）。
+- macOS 本身已区分 `Cmd+C` 与 `Ctrl+C`，安装器会自动跳过 `--ctrl-c`，但显式 `--codex-copy on` 仍可使用。
 - 该功能通过 `vc-tabs` 响应，切回 Herdr 自带的 `main` 布局时不生效。
 
 ## 多工作区同屏分屏
